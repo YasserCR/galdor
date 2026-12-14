@@ -52,7 +52,7 @@ func run(addr, traces string) error {
 	}
 	defer func() { _ = agent.Close() }()
 
-	srv := &http.Server{Handler: trip.Traced(tracer, "a2a serve", agent), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: agent, ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go func() {

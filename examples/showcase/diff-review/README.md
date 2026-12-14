@@ -43,7 +43,7 @@ export LLM_MODEL=claude-haiku-5-5
 | `skills/` | Three review skills in the [Agent Skills](https://agentskills.io) format. `sql-safety` bundles a reference file the model can read with `read_skill_file`. |
 | `reviewer.go` | Scans the skills (`skill.Scan`), gives the model their catalog (`Set.Prompt`) and the tools that load them (`Set.Tools`), and runs the review. |
 | `guards.go` | The two guardrails and the review's JSON shape. |
-| `diff.go` | Finds the lines a diff adds, with their numbers in the new file. |
+| `diff.go` | Finds the lines a diff adds, with their numbers in the new file, and lists them after the diff for the model, which then does not have to count lines. |
 | `evals.go` | The eval: a rule-based scorer and an LLM judge. |
 | `script.go` | The scripted model and judge. |
 

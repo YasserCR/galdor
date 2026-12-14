@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Handler processes one turn of a task. It receives the task in its
@@ -74,6 +75,13 @@ type Server struct {
 	// declares capabilities.extendedAgentCard. Authenticate that request
 	// in middleware: the server returns the card to any caller.
 	ExtendedCard *AgentCard
+
+	// Tracer, when set, runs each JSON-RPC request in a server span that
+	// continues the trace named by the request's W3C traceparent header,
+	// as a Client with WithTracer sends it. The Handler's context carries
+	// the span, so the spans the agent starts join the caller's trace.
+	// Set it before the server takes requests.
+	Tracer trace.Tracer
 
 	card     AgentCard
 	cardJSON []byte
@@ -228,6 +236,8 @@ func (s *Server) serveJSONRPC(w http.ResponseWriter, r *http.Request) {
 		writeJSONRPC(w, errReply(msg.ID, &Error{Code: ErrCodeInvalidRequest, Message: "Request payload validation error"}))
 		return
 	}
+	r, span := s.startServerSpan(r, msg.Method)
+	defer endSpan(span, nil)
 	ctx := r.Context()
 
 	switch msg.Method {

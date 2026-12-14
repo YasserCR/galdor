@@ -71,7 +71,7 @@ type PlannerConfig struct {
 func Plan(ctx context.Context, cfg PlannerConfig, request string) (string, []council.WorkerInvocation, error) {
 	prov := observability.InstrumentProvider(cfg.Provider, cfg.Tracer, observability.WithCaptureContent(true))
 
-	weather := a2a.NewClient(cfg.WeatherURL, a2a.WithHTTPClient(TracingClient(cfg.Tracer, "weather")))
+	weather := a2a.NewClient(cfg.WeatherURL, a2a.WithTracer(cfg.Tracer))
 	budget, err := budgetAgent(prov, cfg.Model, cfg.Tracer)
 	if err != nil {
 		return "", nil, err

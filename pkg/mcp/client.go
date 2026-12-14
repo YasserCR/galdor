@@ -455,8 +455,10 @@ func (t *mcpTool) Description() string        { return t.description }
 func (t *mcpTool) Schema() *jsonschema.Schema { return t.schema }
 
 // ExecuteJSON calls the remote tool. It returns the tool's structured
-// content when there is any, and otherwise its text wrapped as
-// {"text": ...} so downstream consumers always get valid JSON.
+// content when there is any. Otherwise it returns the text itself when
+// the text is a JSON object or array, as servers that answer in JSON
+// send it, and any other text wrapped as {"text": ...}, so downstream
+// consumers always get valid JSON.
 func (t *mcpTool) ExecuteJSON(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
 	res, err := t.client.CallToolResult(ctx, t.name, input)
 	if err != nil {
@@ -472,7 +474,21 @@ func (t *mcpTool) ExecuteJSON(ctx context.Context, input json.RawMessage) (json.
 	if len(res.StructuredContent) > 0 {
 		return res.StructuredContent, nil
 	}
+	if raw, ok := jsonContainer(text); ok {
+		return raw, nil
+	}
 	return json.Marshal(map[string]string{"text": text})
+}
+
+// jsonContainer returns text, trimmed, when it is one JSON object or
+// array. Scalars stay wrapped: "42" or "true" as a tool's whole reply is
+// more likely prose than data.
+func jsonContainer(text string) (json.RawMessage, bool) {
+	t := strings.TrimSpace(text)
+	if t == "" || (t[0] != '{' && t[0] != '[') || !json.Valid([]byte(t)) {
+		return nil, false
+	}
+	return json.RawMessage(t), true
 }
 
 // concatText joins all "text" parts with newlines.

@@ -49,24 +49,25 @@ models.
 | `planner/main.go` | Runs one request through the planner. |
 | `trip/weather.go` | The weather agent: a ReAct agent with one tool, behind `a2a.NewServer`. It reports a status while it works, then returns its answer as an artifact. |
 | `trip/planner.go` | The planner: a `council` supervisor with two workers. The weather worker calls the remote agent with `SendStreamingMessage`. |
-| `trip/tracing.go` | Trace propagation: the A2A client's HTTP transport sends the W3C `traceparent` header, and the server's middleware continues the trace from it. |
+| `trip/tracing.go` | Exports each process's spans to the shared SQLite file. |
 | `trip/trip_test.go` | Runs both agents over HTTP, each with its own tracer provider, and checks that every span lands in the planner's trace. |
 
 ## Trace propagation
 
-`a2a.Client` takes any `*http.Client` (`a2a.WithHTTPClient`), and
-`a2a.Server` is an `http.Handler`, so propagation is a transport on one
-side and a middleware on the other:
+`a2a.WithTracer` traces the client's calls and sends the trace context
+in the W3C `traceparent` header. A server with `Tracer` set continues
+that trace:
 
 ```go
-weather := a2a.NewClient(url, a2a.WithHTTPClient(trip.TracingClient(tracer, "weather")))
+weather := a2a.NewClient(url, a2a.WithTracer(tracer))
 
-http.Handle("/", trip.Traced(tracer, "a2a serve", a2a.NewServer(card, handler)))
+srv := a2a.NewServer(card, handler)
+srv.Tracer = tracer
 ```
 
-The server hands each task's handler a context derived from the
-request, so the agent run inside it joins the caller's trace.
+The server hands each task's handler a context that carries its span,
+so the agent run inside it joins the caller's trace.
 
 To send the spans to an OpenTelemetry backend instead of the SQLite
 file, replace `trip.Tracing` with a tracer provider that uses an OTLP
-exporter. The propagation code stays the same.
+exporter. Propagation stays the same.

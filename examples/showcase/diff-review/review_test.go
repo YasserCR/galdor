@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -124,6 +126,56 @@ func TestParseDiff(t *testing.T) {
 	if first.File != "billing/invoice.go" || first.Line != 17 || last.Line != 28 || strings.TrimSpace(last.Text) != "_ = tx.Commit()" {
 		t.Errorf("first = %+v, last = %+v", first, last)
 	}
+}
+
+// TestWithLineNumbers checks that the model's message lists every added
+// line with the number parseDiff gives it, and that the guards and the
+// scripted model, which parse the message, still read the diff alone.
+func TestWithLineNumbers(t *testing.T) {
+	for _, name := range []string{"map-race", "ignored-commit", "sql-injection", "clean"} {
+		diff, err := os.ReadFile("testdata/diffs/" + name + ".diff")
+		if err != nil {
+			t.Fatal(err)
+		}
+		added, err := parseDiff(string(diff))
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := withLineNumbers(string(diff), added)
+		_, list, ok := strings.Cut(msg, addedListHeader+"\n")
+		if !ok {
+			t.Fatalf("%s: no list in the message", name)
+		}
+		lines := strings.Split(strings.TrimSuffix(list, "\n"), "\n")
+		if len(lines) != len(added) {
+			t.Fatalf("%s: %d list lines, want %d", name, len(lines), len(added))
+		}
+		for i, a := range added {
+			if want := fmt.Sprintf("%s:%d: %s", a.File, a.Line, a.Text); lines[i] != want {
+				t.Errorf("%s: list line %d = %q, want %q", name, i, lines[i], want)
+			}
+		}
+		reparsed, err := parseDiff(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(reparsed, added) {
+			t.Errorf("%s: parseDiff of the message differs from parseDiff of the diff", name)
+		}
+	}
+	added, _ := parseDiff(mustRead(t, "testdata/diffs/map-race.diff"))
+	if msg := withLineNumbers(mustRead(t, "testdata/diffs/map-race.diff"), added); !strings.Contains(msg, "\ncache/warm.go:36: \t\t\tc.prices[id] = p\n") {
+		t.Errorf("map-race: the racy write is not listed as cache/warm.go:36:\n%s", msg)
+	}
+}
+
+func mustRead(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // TestSkillsAreValid checks every bundled skill against the Agent Skills

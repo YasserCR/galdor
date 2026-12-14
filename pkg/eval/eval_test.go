@@ -646,3 +646,22 @@ func TestLLMJudge_TruncatedReplyIsAnError(t *testing.T) {
 		t.Errorf("default cap sent = %d, want 2048", p.maxTokens)
 	}
 }
+
+// A judge that explains its score before giving it, as some models do
+// despite the instruction, is scored by the number on its last line.
+func TestLLMJudge_ScoresReasonedReply(t *testing.T) {
+	t.Parallel()
+	reply := "The report has all four sections and its root cause matches the reference. " +
+		"Memory sits at 96% and the deploy landed at 10:15; neither changes the verdict.\n\n92"
+	judge := eval.LLMJudge{
+		Provider: &scriptedProvider{Reply: schema.AssistantMessage(reply)},
+		Model:    "judge",
+	}
+	got, err := judge.Score(context.Background(), eval.Case{Input: "x", Expected: "y"}, "z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Pass || got.Value != 0.92 {
+		t.Errorf("Score = %+v, want 0.92 and a pass", got)
+	}
+}

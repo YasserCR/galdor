@@ -201,15 +201,15 @@ func TestClientServer_AsRegistryRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Adapter wraps the underlying tool result in {"text": "..."}.
-	var wrap struct {
-		Text string `json:"text"`
+	// The tool answers in JSON, so the adapter returns that JSON itself.
+	var got struct {
+		Sum int `json:"sum"`
 	}
-	if err := json.Unmarshal(out, &wrap); err != nil {
-		t.Fatalf("wrap decode: %v -- raw %s", err, out)
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("decode: %v -- raw %s", err, out)
 	}
-	if !strings.Contains(wrap.Text, `"sum":42`) {
-		t.Errorf("nested text = %q, want sum:42", wrap.Text)
+	if got.Sum != 42 {
+		t.Errorf("sum = %d, want 42 -- raw %s", got.Sum, out)
 	}
 }
 

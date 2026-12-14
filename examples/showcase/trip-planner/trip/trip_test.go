@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/YasserCR/galdor/examples/showcase/internal/kit"
+	"github.com/YasserCR/galdor/pkg/a2a"
 )
 
 // TestOneTraceAcrossAgents runs the planner against the weather agent
@@ -31,7 +32,7 @@ func TestOneTraceAcrossAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = weather.Close() }()
-	srv.Config.Handler = Traced(weatherTP.Tracer("weather"), "a2a serve", weather)
+	srv.Config.Handler = weather
 	srv.Start()
 	defer srv.Close()
 
@@ -63,17 +64,14 @@ func TestOneTraceAcrossAgents(t *testing.T) {
 	var serverParent trace.SpanID
 	weatherSpans := 0
 	for _, s := range spans {
-		switch s.Name() {
-		case "invoke_agent trip-planner":
+		switch {
+		case s.Name() == "invoke_agent trip-planner":
 			root = s.SpanContext()
-		case "a2a call weather":
+		case s.Name() == a2a.MethodSendStreamingMessage && s.SpanKind() == trace.SpanKindClient:
 			client = s.SpanContext()
-		case "a2a serve":
-			if server.IsValid() {
-				continue // the agent card fetch, if any, comes first
-			}
+		case s.Name() == a2a.MethodSendStreamingMessage && s.SpanKind() == trace.SpanKindServer:
 			server, serverParent = s.SpanContext(), s.Parent().SpanID()
-		case "invoke_agent weather":
+		case s.Name() == "invoke_agent weather":
 			weatherSpans++
 		}
 	}

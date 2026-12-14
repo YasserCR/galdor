@@ -41,23 +41,11 @@ func history(msgs []schema.Message) []step {
 		}
 		if m.Role == schema.RoleTool {
 			if i, ok := index[m.ToolCallID]; ok {
-				steps[i].result = unwrap(m.Text())
+				steps[i].result = m.Text()
 			}
 		}
 	}
 	return steps
-}
-
-// unwrap returns the text an MCP tool's result carries: tools taken
-// from an MCP server return {"text": "..."}.
-func unwrap(result string) string {
-	var r struct {
-		Text *string `json:"text"`
-	}
-	if json.Unmarshal([]byte(result), &r) == nil && r.Text != nil {
-		return *r.Text
-	}
-	return result
 }
 
 func firstText(msgs []schema.Message, role schema.Role) string {
@@ -92,10 +80,10 @@ func work(msgs []schema.Message) *provider.Response {
 	switch {
 	case !done("okf_search", "", ""):
 		return kit.Call(next, "okf_search", map[string]any{"query": "high latency error rate alert"})
-	case !done("read_concept", "id", "procedures/high-latency"):
-		return kit.Call(next, "read_concept", map[string]any{"id": "procedures/high-latency"})
-	case !done("read_concept", "id", "services/"+svc):
-		return kit.Call(next, "read_concept", map[string]any{"id": "services/" + svc})
+	case !done("okf_read", "id", "procedures/high-latency"):
+		return kit.Call(next, "okf_read", map[string]any{"id": "procedures/high-latency"})
+	case !done("okf_read", "id", "services/"+svc):
+		return kit.Call(next, "okf_read", map[string]any{"id": "services/" + svc})
 	case !done("get_metrics", "service", svc):
 		return kit.Call(next, "get_metrics", map[string]any{"service": svc})
 	case !done("list_deploys", "service", svc):
@@ -104,7 +92,7 @@ func work(msgs []schema.Message) *provider.Response {
 		return kit.Call(next, "search_logs", map[string]any{"service": svc})
 	}
 
-	page, _ := find("read_concept", "id", "services/"+svc)
+	page, _ := find("okf_read", "id", "services/"+svc)
 	owner := svc
 	if m := ownerRe.FindStringSubmatch(page.result); m != nil {
 		owner = m[1]
@@ -130,8 +118,8 @@ func work(msgs []schema.Message) *provider.Response {
 
 	if strings.Contains(top.Message, "payments-gateway") {
 		switch {
-		case !done("read_concept", "id", "procedures/dependency-outage"):
-			return kit.Call(next, "read_concept", map[string]any{"id": "procedures/dependency-outage"})
+		case !done("okf_read", "id", "procedures/dependency-outage"):
+			return kit.Call(next, "okf_read", map[string]any{"id": "procedures/dependency-outage"})
 		case !done("get_metrics", "service", "payments-gateway"):
 			return kit.Call(next, "get_metrics", map[string]any{"service": "payments-gateway"})
 		case !done("page_team", "team", "payments"):
@@ -169,8 +157,8 @@ func work(msgs []schema.Message) *provider.Response {
 	suspect, previous := deploys.Deploys[0], deploys.Deploys[1]
 	cause := fmt.Sprintf("Deploy %s of %s (%s) caused it: %q.", suspect.Version, svc, suspect.At, suspect.Change)
 	switch {
-	case !done("read_concept", "id", "procedures/rollback"):
-		return kit.Call(next, "read_concept", map[string]any{"id": "procedures/rollback"})
+	case !done("okf_read", "id", "procedures/rollback"):
+		return kit.Call(next, "okf_read", map[string]any{"id": "procedures/rollback"})
 	case !done("rollback_deploy", "", ""):
 		return kit.Call(next, "rollback_deploy", map[string]any{"service": svc, "to_version": previous.Version})
 	}

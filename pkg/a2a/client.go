@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // maxResponseBytes caps how much of a remote agent's response, or of one
@@ -30,6 +31,7 @@ type Client struct {
 	id         atomic.Int64
 	tenant     string
 	extensions string // the A2A-Extensions header value
+	tracer     trace.Tracer
 
 	// AgentCardURL overrides the discovery URL (baseURL + AgentCardPath).
 	// Set it when the card is served from another host than the
@@ -395,11 +397,14 @@ func (c *Client) newRequest(ctx context.Context, method string, params any, acce
 	if c.extensions != "" {
 		req.Header.Set(HeaderExtensions, c.extensions)
 	}
+	c.injectTrace(ctx, req.Header)
 	return req, nil
 }
 
 // call issues a JSON-RPC request and decodes its result into out.
-func (c *Client) call(ctx context.Context, method string, params, out any) error {
+func (c *Client) call(ctx context.Context, method string, params, out any) (err error) {
+	ctx, span := c.startClientSpan(ctx, method, c.baseURL)
+	defer func() { endSpan(span, err) }()
 	req, err := c.newRequest(ctx, method, params, "application/json")
 	if err != nil {
 		return err
@@ -439,7 +444,11 @@ func decodeResult(method string, body []byte, out any) error {
 // stream issues a streaming JSON-RPC request and yields its events.
 func (c *Client) stream(ctx context.Context, method string, params any) iter.Seq2[StreamResponse, error] {
 	return func(yield func(StreamResponse, error) bool) {
-		sctx, cancel := context.WithCancel(ctx)
+		sctx, span := c.startClientSpan(ctx, method, c.baseURL)
+		var streamErr error
+		defer func() { endSpan(span, streamErr) }()
+		yield = recordStreamError(yield, &streamErr)
+		sctx, cancel := context.WithCancel(sctx)
 		defer cancel()
 		req, err := c.newRequest(sctx, method, params, "text/event-stream")
 		if err != nil {

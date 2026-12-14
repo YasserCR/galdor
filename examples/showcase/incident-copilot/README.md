@@ -6,7 +6,7 @@ it changes anything, and writes an incident report.
 
 ```
 alert ──▶ copilot (ReAct agent)
-            ├─ runbooks/          OKF bundle: okf_search, okf_browse, read_concept
+            ├─ runbooks/          OKF bundle: okf_search, okf_browse, okf_read
             ├─ ops platform       over MCP: get_metrics, list_deploys, search_logs,
             │                     rollback_deploy*, set_feature_flag*, page_team
             └─ person             approves or denies the * tools
@@ -96,7 +96,9 @@ go test .           # replay testdata/replay.json: no model is called
 ```
 
 The committed `testdata/replay.json` was recorded on `gpt-6-luna` (OpenAI).
-`-record` saves the fixture only when every case passes.
+`-record` saves the fixture only when every case passes. Each case runs
+its own scenario with its own approval decision, without tracing, so
+`-eval` and `-record` refuse the other flags.
 
 `go test` serves the recorded model calls back, the judge's included,
 so CI checks the whole agent without network access or API keys. Record

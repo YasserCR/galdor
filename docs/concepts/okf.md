@@ -198,12 +198,13 @@ The runnable end-to-end version is [`examples/okf-rag`](../../examples/okf-rag/)
 
 ## Tools for agents
 
-Two ReAct-callable tools sit on the bundle — search versus browse.
+Three ReAct-callable tools sit on the bundle: search, browse and read.
 
 ```go
 search, _ := okf.NewSearchTool(store)   // "okf_search"
 browse, _ := okf.NewBrowseTool(bundle)  // "okf_browse"
-registry := tool.NewRegistry(search, browse)
+read, _ := okf.NewReadTool(bundle)      // "okf_read"
+registry := tool.NewRegistry(search, browse, read)
 ```
 
 `okf_search` finds concepts by text:
@@ -226,6 +227,8 @@ type SearchInput struct {
 Each `SearchHit` carries the concept id, title, type, score and a snippet, plus `Status`, `Trust`, `StaleAfter` and `SupersededBy`, so the agent can weigh what it reads and follow a deprecated concept to its replacement. Pass an `*okf.Store` so the OKF-specific filters are honored; any `memory.Store` also works, minus those filters.
 
 `okf_browse` is the complement: given a directory (empty for the root) it returns the directory's index, its subdirectories, and the concepts directly inside it with their type, description and status — so an agent can explore what a bundle holds before searching it.
+
+`okf_read` reads one concept in full, given its id (`{"id": "tables/orders"}`). It returns the body, the type, title and description, the status, trust tier, `stale_after` and replacement, and the concepts it links to (`links`) and is linked from (`linked_from`). A search hit carries only a one-line snippet, so an agent searches or browses to find a concept, then reads it. A trailing `.md` or a leading `/` in the id is accepted. A body over 64 KiB is cut, and `truncated` is set.
 
 ## The bundle graph
 
@@ -384,6 +387,6 @@ Code written against earlier releases still compiles:
 ## See also
 
 - [memory](memory.md) — the `Store`, `Retriever` and `HybridRetriever` interfaces OKF satisfies.
-- [tool](tool.md) — the `Registry` the `okf_search` and `okf_browse` tools plug into.
+- [tool](tool.md) — the `Registry` the `okf_search`, `okf_browse` and `okf_read` tools plug into.
 - [RAG](../patterns/rag.md) — where OKF fits among the retrieval options.
 - [`examples/okf-rag`](../../examples/okf-rag/) — BM25 + hybrid retrieval over an OKF bundle, end to end.

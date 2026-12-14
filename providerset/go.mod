@@ -3,11 +3,11 @@ module github.com/YasserCR/galdor/providerset
 go 1.26.12
 
 require (
-	github.com/YasserCR/galdor v1.9.0
-	github.com/YasserCR/galdor/providers/anthropic v1.9.0
-	github.com/YasserCR/galdor/providers/bedrock v1.9.0
-	github.com/YasserCR/galdor/providers/google v1.9.0
-	github.com/YasserCR/galdor/providers/openai v1.9.0
+	github.com/YasserCR/galdor v1.10.0
+	github.com/YasserCR/galdor/providers/anthropic v1.10.0
+	github.com/YasserCR/galdor/providers/bedrock v1.10.0
+	github.com/YasserCR/galdor/providers/google v1.10.0
+	github.com/YasserCR/galdor/providers/openai v1.10.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.30
 )
 

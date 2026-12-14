@@ -12,9 +12,9 @@ import (
 	"github.com/YasserCR/galdor/pkg/tool"
 )
 
-const basePrompt = `You review code changes. The user message is a unified diff.
+const basePrompt = `You review code changes. The user message is a unified diff, followed by the lines it adds with their file and line number in the new file.
 
-Before reviewing, load every skill whose description matches the diff, and follow its instructions. Report only problems on lines the diff adds (the lines that start with +), at their line number in the new file. Do not report style preferences.
+Before reviewing, load every skill whose description matches the diff, and follow its instructions. Report only problems on lines the diff adds (the lines that start with +), with the file and line number the list gives for that line. Do not report style preferences.
 
 Reply with only a JSON object, with no prose around it and no code fence:
 {"summary": "one or two sentences", "findings": [{"file": "path/in/diff.go", "line": 12, "severity": "high", "skill": "skill-name", "message": "what is wrong and why it matters", "suggestion": "how to fix it"}]}
@@ -73,7 +73,7 @@ func (r *Reviewer) Review(ctx context.Context, diff string) (Review, error) {
 	}
 	cfg := r.cfg
 	cfg.OutputGuards = []guardrail.OutputGuard{groundingGuard(added)}
-	out, err := agent.Run(ctx, cfg, diff, r.system)
+	out, err := agent.Run(ctx, cfg, withLineNumbers(diff, added), r.system)
 	if err != nil {
 		var block *guardrail.BlockError
 		if errors.As(err, &block) && block.Guard == secretGuard.ID {

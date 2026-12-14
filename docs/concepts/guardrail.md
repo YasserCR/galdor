@@ -67,7 +67,7 @@ guardrail.LLMJudge{
 }
 ```
 
-The judge is prompted to reply with exactly `ALLOW` or `BLOCK`. Parsing is negation-aware — replies like `Not allowed` or `Disallowed` never read as an allow. A reply that can't be parsed **fails closed** (the message is blocked) — for a guardrail, blocking on an ambiguous judge is safer than letting unvetted content through. `errors.Is(err, guardrail.ErrJudgeBlocked)` matches either a `BLOCK` vote or a fail-closed parse.
+The judge is prompted to reply with exactly `ALLOW` or `BLOCK`. A judge that explains itself before answering is read by its last line: when that line holds only the verdict (`ALLOW`, `Verdict: BLOCK`), the verdict is used, whatever the explanation says. Any other reply is read word by word, and that reading is negation-aware — replies like `Not allowed` or `Disallowed` never read as an allow. A reply that can't be parsed **fails closed** (the message is blocked) — for a guardrail, blocking on an ambiguous judge is safer than letting unvetted content through. `errors.Is(err, guardrail.ErrJudgeBlocked)` matches either a `BLOCK` vote or a fail-closed parse.
 
 The judge sees the whole message, not just its text: the content parts are forwarded verbatim (a vision-capable judge model can vet image parts too), and any tool calls are rendered into the prompt so content smuggled into tool arguments is vetted alongside the prose. A message with nothing to judge — no content parts, no tool calls — passes without a model call.
 

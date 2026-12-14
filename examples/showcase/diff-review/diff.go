@@ -50,3 +50,21 @@ func hunkRange(header string) string {
 	cur, _, _ := strings.Cut(f[2], ",")
 	return old + " " + cur
 }
+
+// addedListHeader starts the list withLineNumbers appends to a diff.
+const addedListHeader = "Lines the diff adds, as file:line in the new file:"
+
+// withLineNumbers appends to diff the lines it adds, each with its file
+// and line number in the new file. A model that counts lines from the
+// hunk headers itself is often off by one; the list gives the numbers.
+// No list line starts with "+", "-", " " or "@@", so parseDiff reads the
+// result as the diff alone.
+func withLineNumbers(diff string, added []addedLine) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimRight(diff, "\n"))
+	b.WriteString("\n\n" + addedListHeader + "\n")
+	for _, a := range added {
+		fmt.Fprintf(&b, "%s:%d: %s\n", a.File, a.Line, a.Text)
+	}
+	return b.String()
+}

@@ -178,8 +178,8 @@ against `chunk.Metadata`. Use it for tenant isolation
   vector database required. It is a BM25 `Store` you can compose into a hybrid,
   and it adds a knowledge layer on top: provenance and trust tiers, lifecycle
   and freshness filters, a link graph with graph-expanded retrieval,
-  progressive-disclosure browsing, and `okf_search` / `okf_browse` tools for
-  agents. See the [OKF concept](../concepts/okf.md).
+  progressive-disclosure browsing, and `okf_search` / `okf_browse` / `okf_read`
+  tools for agents. See the [OKF concept](../concepts/okf.md).
 
 ## Links
 

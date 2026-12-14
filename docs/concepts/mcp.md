@@ -140,7 +140,7 @@ answer, _ := agent.Run(ctx, agent.Config{
 }, "What's the weather in Quito?")
 ```
 
-Each adapter tool's `ExecuteJSON` proxies to the server; the agent's ReAct loop never knows the tools live in another process. It returns the tool's structured content when there is any, and otherwise wraps the reply text in `{"text": "..."}`, so downstream consumers always see valid JSON.
+Each adapter tool's `ExecuteJSON` proxies to the server; the agent's ReAct loop never knows the tools live in another process. It returns the tool's structured content when there is any. Otherwise it returns the reply text itself when that text is a JSON object or array, as galdor's server and most servers that answer in JSON send it, and wraps any other text in `{"text": "..."}`, so downstream consumers always see valid JSON.
 
 ## Exposing a galdor registry as an MCP server
 

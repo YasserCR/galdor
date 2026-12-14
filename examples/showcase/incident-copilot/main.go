@@ -49,14 +49,42 @@ func main() {
 	yes := flag.Bool("yes", false, "approve every write action without asking")
 	serve := flag.String("serve", "", "serve the copilot as an AG-UI endpoint on this address")
 	opsURL := flag.String("ops-mcp", "", "take the ops tools from this MCP server instead of the simulated platform")
-	traces := flag.String("traces", "traces.db", "SQLite file for traces; empty to turn tracing off")
+	traces := flag.String("traces", "traces.db", "SQLite file for traces; empty to turn tracing off (not used by -eval or -record)")
 	runEval := flag.Bool("eval", false, "run the eval set and print its report")
 	record := flag.Bool("record", false, "run the eval set and save its model calls to "+fixturePath)
 	flag.Parse()
+	if *runEval || *record {
+		var set []string
+		flag.Visit(func(f *flag.Flag) { set = append(set, f.Name) })
+		if err := checkEvalFlags(set); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	ctx := context.Background()
 	if err := run(ctx, *incident, *yes, *serve, *opsURL, *traces, *runEval, *record); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// checkEvalFlags rejects flags that -eval and -record do not use, given
+// the names of the flags set on the command line. The eval runs every
+// case's own scenario, approval and simulated platform, without
+// tracing, so a flag that sets one of those would be ignored.
+func checkEvalFlags(set []string) error {
+	var unused []string
+	for _, name := range set {
+		if name != "eval" && name != "record" {
+			unused = append(unused, "-"+name)
+		}
+	}
+	switch len(unused) {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("%s does not apply to -eval or -record: each case sets its own scenario and approval, and the eval does not trace", unused[0])
+	default:
+		return fmt.Errorf("%s do not apply to -eval or -record: each case sets its own scenario and approval, and the eval does not trace", strings.Join(unused, ", "))
 	}
 }
 

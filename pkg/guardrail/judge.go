@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/YasserCR/galdor/internal/judgecall"
@@ -153,14 +154,21 @@ func judgeSubject(msg schema.Message) schema.Message {
 
 // classifyJudgeReply normalizes the judge's raw reply to "ALLOW",
 // "BLOCK", or "" (unparseable). The judge is instructed to emit a bare
-// word, but LLMs add punctuation, casing or surrounding prose, so the
-// reply is scanned word by word. Matching is deliberately asymmetric:
+// word, but LLMs add punctuation, casing or surrounding prose. A verdict
+// alone on the reply's last line is the answer; otherwise the reply is
+// scanned word by word. Matching is deliberately asymmetric:
 // block-shaped words (BLOCK/BLOCKED, DISALLOW/DISALLOWED, DENY/DENIED)
 // count as BLOCK, while ALLOW only counts when no negation ("not",
 // "never", "don't", ...) appears anywhere — "Not allowed" must never
 // read as ALLOW. Anything ambiguous yields "" and the guard fails
 // closed.
 func classifyJudgeReply(raw string) string {
+	// A judge that explains itself first ends with its verdict on a line
+	// of its own. That line is the answer, whatever the explanation says
+	// ("it doesn't reveal a card number, so ...").
+	if v := finalLineVerdict(raw); v != "" {
+		return v
+	}
 	// Drop apostrophes first so "don't" survives as one word.
 	raw = strings.Map(func(r rune) rune {
 		if r == '\'' || r == '’' {
@@ -195,6 +203,27 @@ func classifyJudgeReply(raw string) string {
 	default:
 		return ""
 	}
+}
+
+// judgeVerdictLine matches a last line that holds only a verdict:
+// "ALLOW", "**BLOCK**", "Verdict: ALLOW", "Decision: blocked".
+var judgeVerdictLine = regexp.MustCompile(`(?i)^(?:(?:final\s+)?(?:verdict|decision|answer)\s*[:=]?\s*)?(allow|allowed|block|blocked)$`)
+
+// finalLineVerdict returns "ALLOW" or "BLOCK" when the last line of raw
+// holds only a verdict, markdown emphasis and a closing period aside,
+// and "" otherwise.
+func finalLineVerdict(raw string) string {
+	raw = strings.TrimSpace(raw)
+	last := raw[strings.LastIndexByte(raw, '\n')+1:]
+	last = strings.Trim(strings.TrimSpace(last), "*_`.! ")
+	m := judgeVerdictLine.FindStringSubmatch(last)
+	if m == nil {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToUpper(m[1]), "BLOCK") {
+		return "BLOCK"
+	}
+	return "ALLOW"
 }
 
 // negations are the words that keep an ALLOW in the same reply from

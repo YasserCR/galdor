@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/YasserCR/galdor/memory/okf"
 	"github.com/YasserCR/galdor/pkg/agent"
@@ -22,7 +21,7 @@ var runbooksFS embed.FS
 // systemPrompt tells the model how to work an incident.
 const systemPrompt = `You are the on-call copilot for the storefront platform. An alert has fired; work it the way the runbooks say.
 
-1. Find the procedure with okf_search and read it, and the affected service's page, with read_concept.
+1. Find the procedure with okf_search and read it, and the affected service's page, with okf_read.
 2. Gather evidence with the ops tools: get_metrics, list_deploys, search_logs.
 3. Act as the procedure says. rollback_deploy and set_feature_flag go to a person for approval: ask for one only when the evidence supports it. If a person denies an action, do not try another write action in its place.
 4. Finish with a short report in this shape:
@@ -155,18 +154,6 @@ func (c *Copilot) serveOps(ctx context.Context) (string, error) {
 	return "http://" + addr, nil
 }
 
-type readIn struct {
-	ID string `json:"id" jsonschema:"description=Concept ID from okf_search or okf_browse such as procedures/rollback"`
-}
-
-type readOut struct {
-	ID    string   `json:"id"`
-	Type  string   `json:"type"`
-	Title string   `json:"title"`
-	Body  string   `json:"body"`
-	Links []string `json:"links,omitempty"`
-}
-
 // knowledgeTools loads the runbooks bundle and returns the tools that
 // search, browse and read it.
 func (c *Copilot) knowledgeTools(ctx context.Context) ([]tool.AnyTool, error) {
@@ -188,21 +175,7 @@ func (c *Copilot) knowledgeTools(ctx context.Context) ([]tool.AnyTool, error) {
 	if err != nil {
 		return nil, err
 	}
-	read, err := tool.NewTool("read_concept",
-		"Read one concept of the runbooks bundle in full: its body and the concepts it links to.",
-		func(_ context.Context, in readIn) (readOut, error) {
-			concept, ok := bundle.Lookup(strings.TrimSuffix(in.ID, ".md"))
-			if !ok {
-				return readOut{}, fmt.Errorf("no concept %q; find IDs with okf_search or okf_browse", in.ID)
-			}
-			return readOut{
-				ID:    concept.ID,
-				Type:  concept.Type,
-				Title: concept.Title,
-				Body:  concept.Body,
-				Links: bundle.Outlinks(concept.ID),
-			}, nil
-		})
+	read, err := okf.NewReadTool(bundle)
 	if err != nil {
 		return nil, err
 	}

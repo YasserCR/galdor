@@ -12,6 +12,53 @@ metadata).
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-14
+
+### Added
+- **`memory/okf`: `NewReadTool`, the `okf_read` tool.** It reads one
+  concept in full: its body, status, trust tier and replacement, and the
+  concepts it links to and is linked from. A search hit carries only a
+  one-line snippet, so an agent can now search or browse a bundle, then
+  read what it found. Bodies over 64 KiB are cut and marked `truncated`.
+  Register it next to `okf_search` or `okf_browse`. Their definitions
+  are unchanged, so replay fixtures recorded with them still match.
+- **`pkg/a2a`: trace propagation across agents.** A client with
+  `WithTracer` runs each call in a client span and sends its trace
+  context in the W3C `traceparent` header. A server with `Tracer` set
+  continues that trace in a server span that the handler's context
+  carries, so the remote agent's spans join the caller's trace. Both
+  are off unless set.
+
+### Changed
+- **`pkg/mcp`: a tool reply that is JSON stays JSON.** A tool from
+  `Client.AsRegistry` used to return a reply without structured content
+  as `{"text": "..."}`, even when the text was a JSON object, as galdor's
+  own server sends it. Text that is one JSON object or array is now
+  returned as is; any other text is still wrapped. Code that unwrapped
+  `{"text": ...}` from such a tool gets the object directly.
+
+### Fixed
+- **`pkg/eval`: `LLMJudge` reads a score given after an explanation.**
+  Some models explain their verdict before they give the score, despite
+  the instruction to reply with the number alone. When the explanation
+  quoted other numbers ("v5.8.0", "10:15"), the reply did not parse and
+  the case scored 0. When the last line of the reply holds only a score
+  ("92", "Score: 92", "92/100"), that score is now used.
+- **`pkg/eval`: `LLMJudge` no longer takes a quoted percentage as the
+  score.** Any "N%" in the reply counted as the score, so a judge that
+  wrote "memory at 96% ... Score: 85" scored 0.96. A percentage now counts
+  only after a score label ("Score: 85%") or on a last line of its own,
+  so that reply scores 0.85. A reply whose score cannot be told apart
+  from the numbers it quotes fails to parse instead of passing with the
+  wrong score.
+- **`pkg/guardrail`: `LLMJudge` reads a verdict given after an
+  explanation.** A judge that explained itself before answering, with a
+  negation in the explanation ("it doesn't reveal a card number ...
+  ALLOW"), failed closed and blocked an allowed message. When the last
+  line of the reply holds only the verdict ("ALLOW", "Verdict: BLOCK"),
+  that verdict is now used. Any other reply is read as before, and a
+  negated allow still fails closed.
+
 ## [1.9.0] - 2026-12-14
 
 ### Security
@@ -1658,7 +1705,8 @@ First tagged release. Delivers Phases 0–10 of the roadmap, including:
 
 See [ROADMAP.md](ROADMAP.md) for the full surface delivered.
 
-[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/YasserCR/galdor/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/YasserCR/galdor/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/YasserCR/galdor/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/YasserCR/galdor/compare/v1.6.0...v1.7.0

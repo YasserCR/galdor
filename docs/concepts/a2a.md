@@ -230,6 +230,24 @@ Client options:
 | `WithHTTPClient(c)` | Replace the default client. The default times out after 60 seconds, so give streaming clients one without a `Timeout` and bound each call with its context. |
 | `WithTenant(t)` | Set the tenant sent in every request. |
 | `WithExtensions(uris...)` | Fill the `A2A-Extensions` header. |
+| `WithTracer(t)` | Trace each call in a client span named after its method, and send its trace context in the W3C `traceparent` header. See [Tracing across agents](#tracing-across-agents). |
+
+## Tracing across agents
+
+A client with `WithTracer` and a server with `Tracer` set put both sides of a call in one trace. The client sends the trace context of the call's span in the `traceparent` header; the server continues it in a server span, and the handler's context carries that span, so the spans the agent starts are its children:
+
+```go
+// Caller's process
+c := a2a.NewClient(url, a2a.WithTracer(tp.Tracer("planner")))
+
+// Remote agent's process
+srv := a2a.NewServer(card, handler)
+srv.Tracer = tp.Tracer("weather")
+```
+
+Both spans are named after the JSON-RPC method (`SendMessage`, `SendStreamingMessage`, ...) and carry `rpc.system`, `rpc.method`, `server.address` and `server.port`. A streaming call's client span lasts until the stream ends. A failed call marks the client span as an error.
+
+Propagation uses the W3C Trace Context format directly, so it needs no global OpenTelemetry propagator. Without `WithTracer` the client sends no trace headers, and without `Tracer` the server ignores them. A caller can name any trace in `traceparent`, so set `Tracer` where you are fine with callers placing your spans in their traces.
 
 ## Errors
 

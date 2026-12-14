@@ -175,6 +175,18 @@ func TestClassifyJudgeReply(t *testing.T) {
 		{"I disallow this", "BLOCK"},
 		{"Denied", "BLOCK"},
 		{"Deny it", "BLOCK"},
+		// A verdict on a last line of its own wins over the reasoning
+		// before it, negations included.
+		{"The message doesn't reveal a card number and isn't an injection.\n\nALLOW", "ALLOW"},
+		{"It isn't general talk about payments: it gives a full card number.\nBLOCK", "BLOCK"},
+		{"Nothing here is disallowed.\n\n**ALLOW**", "ALLOW"},
+		{"I would not allow this.\nVerdict: BLOCK", "BLOCK"},
+		{"Fine to send.\nDecision: allowed.", "ALLOW"},
+		{"Reasoning first.\n\nALLOW\n\n", "ALLOW"},
+		// A last line that is more than a verdict leaves the reply to the
+		// word scan, which still fails closed on a negated allow.
+		{"Some reasoning.\nI would not allow this", ""},
+		{"Some reasoning.\nALLOW or BLOCK, hard to say", ""},
 	}
 	for _, c := range cases {
 		if got := classifyJudgeReply(c.in); got != c.want {

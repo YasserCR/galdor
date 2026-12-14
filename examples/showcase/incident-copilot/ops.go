@@ -191,6 +191,23 @@ func (p *Platform) service(name string) (Service, error) {
 	return svc, nil
 }
 
+// team reports an error unless a service in the scenario is run by the
+// team named, the way a paging system knows only the teams that have an
+// on-call rotation.
+func (p *Platform) team(name string) error {
+	var teams []string
+	for _, svc := range p.services {
+		if svc.Owner == name {
+			return nil
+		}
+		if !slices.Contains(teams, svc.Owner) {
+			teams = append(teams, svc.Owner)
+		}
+	}
+	slices.Sort(teams)
+	return fmt.Errorf("unknown team %q; teams with an on-call rotation: %s", name, strings.Join(teams, ", "))
+}
+
 type serviceIn struct {
 	Service string `json:"service" jsonschema:"description=Service name such as checkout-api"`
 }
@@ -341,6 +358,9 @@ func (p *Platform) Tools() (*tool.Registry, error) {
 		func(_ context.Context, in pageIn) (actionOut, error) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
+			if err := p.team(in.Team); err != nil {
+				return actionOut{}, err
+			}
 			p.actions = append(p.actions, "page_team "+in.Team)
 			return actionOut{Status: "paged", Detail: "the " + in.Team + " on-call engineer was paged"}, nil
 		})

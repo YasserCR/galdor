@@ -220,27 +220,36 @@ func buildJudgeUserPrompt(c Case, actual string) string {
 	return b.String()
 }
 
-// judgeScoreOutOf matches a number explicitly presented as a score:
-// "88/100" or "88%". These are strong, unambiguous signals so they
-// take priority over loose integer tokens scattered through prose.
-var judgeScoreOutOf = regexp.MustCompile(`(\d{1,3})\s*(?:/\s*100|%)`)
+// judgeOutOf100 matches a number presented out of 100: "88/100".
+var judgeOutOf100 = regexp.MustCompile(`\b(\d{1,3})\s*/\s*100\b`)
 
-// judgeIntToken matches standalone integer tokens (not glued to other
-// digits or to a slash, e.g. not the "2" in "v2" — but "scored 88" or
-// "answer: 88." both qualify).
-// judgeIntToken matches a STANDALONE integer run. The \b anchors exclude
-// digits embedded in a word ("v2", "gpt4", "Option2") — without them \d+
-// matched those too, contradicting the doc above and turning "Option 2" / a
-// model name into a bogus score.
+// judgePercent matches a percentage: "88%". Prose quotes percentages
+// ("memory at 96%", "5xx rate 7.2%"), so one counts as a score only
+// when a score label comes right before it, or on a last line of its
+// own.
+var judgePercent = regexp.MustCompile(`\b(\d{1,3})\s*%`)
+
+// judgeScoreLabel matches a score label at the end of the text before
+// a percentage: "Score: ", "rating of ", "I'd give it ".
+var judgeScoreLabel = regexp.MustCompile(`(?i)(?:\bscore|\brating|\bgive it)\s*(?:is|of|[:=])?\s*$`)
+
+// judgeIntToken matches a standalone integer: "scored 88" and "answer:
+// 88." qualify, but not the digits inside a word such as "v2", "gpt4" or
+// "Option2", which the \b anchors exclude.
 var judgeIntToken = regexp.MustCompile(`\b\d+\b`)
 
 // parseJudgeScore extracts the judge's intended score in [0, 100] from
 // raw. The judge is instructed to reply with a bare integer, so:
 //
 //   - Fast path: the whole trimmed string is an integer -> use it.
-//   - Otherwise prefer an explicit "N/100" or "N%" form.
-//   - Otherwise fall back to standalone integer tokens, but only when
-//     they are unambiguous (every token resolves to the same value).
+//   - Otherwise, when the last line holds only a score ("95",
+//     "Score: 95", "95/100"), use it: a judge that reasons first
+//     answers last.
+//   - Otherwise prefer an explicit "N/100", or "N%" after a score
+//     label ("Score: 88%").
+//   - Otherwise fall back to standalone integer tokens other than
+//     percentages, but only when they are unambiguous (every token
+//     resolves to the same value).
 //     Prose like "matches reference 95 ... score 100" or "version 2
 //     answer scored 88" yields conflicting tokens; rather than guess
 //     wrong (a false pass/fail) we refuse and report a parse failure.
@@ -253,12 +262,28 @@ func parseJudgeScore(raw string) (int, bool) {
 	if n, err := strconv.Atoi(raw); err == nil {
 		return clampScore(n), true
 	}
-	// Explicit "N/100" or "N%" form wins. If several appear and they
-	// disagree, that's ambiguous -> refuse.
-	if m := judgeScoreOutOf.FindAllStringSubmatch(raw, -1); len(m) > 0 {
-		first, _ := strconv.Atoi(m[0][1])
-		for _, g := range m[1:] {
-			if v, _ := strconv.Atoi(g[1]); v != first {
+	// A judge that explains itself first ends with the score on a line
+	// of its own. That line is the answer, whatever numbers the
+	// explanation quotes ("memory at 96%", "deployed at 10:15").
+	if n, ok := finalLineScore(raw); ok {
+		return clampScore(n), true
+	}
+	// An explicit score wins: "N/100", or "N%" after a score label. A
+	// percentage quoted in prose is not one. If the explicit scores
+	// disagree, the reply is ambiguous -> refuse.
+	var explicit []string
+	for _, m := range judgeOutOf100.FindAllStringSubmatch(raw, -1) {
+		explicit = append(explicit, m[1])
+	}
+	for _, m := range judgePercent.FindAllStringSubmatchIndex(raw, -1) {
+		if judgeScoreLabel.MatchString(raw[:m[0]]) {
+			explicit = append(explicit, raw[m[2]:m[3]])
+		}
+	}
+	if len(explicit) > 0 {
+		first, _ := strconv.Atoi(explicit[0])
+		for _, e := range explicit[1:] {
+			if v, _ := strconv.Atoi(e); v != first {
 				return 0, false
 			}
 		}
@@ -266,7 +291,8 @@ func parseJudgeScore(raw string) (int, bool) {
 	}
 	// Fall back to standalone integer tokens, but only if they all
 	// agree; conflicting numbers in prose are not safe to guess from.
-	toks := judgeIntToken.FindAllString(raw, -1)
+	// A percentage is a figure the reasoning quotes, not a score.
+	toks := judgeIntToken.FindAllString(judgePercent.ReplaceAllString(raw, ""), -1)
 	if len(toks) == 0 {
 		return 0, false
 	}
@@ -281,6 +307,26 @@ func parseJudgeScore(raw string) (int, bool) {
 		}
 	}
 	return clampScore(first), true
+}
+
+// judgeScoreLine matches a line that holds only a score: "95",
+// "95/100", "95%", "Score: 95", "Final score: 95".
+var judgeScoreLine = regexp.MustCompile(`(?i)^(?:(?:final\s+)?score\s*[:=]?\s*)?(\d{1,3})(?:\s*/\s*100|\s*%)?$`)
+
+// finalLineScore returns the score on raw's last line when that line
+// holds nothing else, markdown emphasis and a closing period aside.
+func finalLineScore(raw string) (int, bool) {
+	last := raw[strings.LastIndexByte(raw, '\n')+1:]
+	last = strings.Trim(strings.TrimSpace(last), "*_`. ")
+	m := judgeScoreLine.FindStringSubmatch(last)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 func clampScore(n int) int {

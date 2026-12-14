@@ -68,7 +68,9 @@ eval.LLMJudge{
 }
 ```
 
-`LLMJudge` asks a second LLM to rate the answer on a 0..100 scale, rescaled to `[0, 1]`. Pick a stronger (or independently-trained) model for the judge than the subject. `NameOverride` lets you run multiple judges with different rubrics in one report — set it to e.g. `"judge_correctness"` and `"judge_style"` so the aggregates stay distinguishable.
+`LLMJudge` asks a second LLM to rate the answer on a 0..100 scale, rescaled to `[0, 1]`. Pick a stronger (or independently-trained) model for the judge than the subject.
+
+The judge is asked for the number alone, but some models explain their verdict first. When the last line of the reply holds only a score (`92`, `Score: 92`, `92/100`), that score is used. Otherwise the reply is read for an explicit score: `N/100`, or a percentage after a score label (`Score: 85%`). A percentage the explanation quotes (`memory at 96%`) is never taken as the score. A reply whose score cannot be told apart from the other numbers it quotes scores 0 and does not pass, and the score's `Explanation` holds the reply. `NameOverride` lets you run multiple judges with different rubrics in one report — set it to e.g. `"judge_correctness"` and `"judge_style"` so the aggregates stay distinguishable.
 
 ## Running
 

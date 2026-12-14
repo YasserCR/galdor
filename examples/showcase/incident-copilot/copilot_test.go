@@ -190,3 +190,61 @@ func (f *frontEnd) run(t *testing.T, url, runID string, resume []agui.ResumeEntr
 	}
 	return finished
 }
+
+// TestPageTeamKnowsOnlyTheScenarioTeams checks that paging a team no
+// service belongs to fails with the teams there are, so a model that
+// guesses a name can correct it, and that the failed page is not
+// counted as an action that ran.
+func TestPageTeamKnowsOnlyTheScenarioTeams(t *testing.T) {
+	sc, ok := scenarioByID("payments-outage")
+	if !ok {
+		t.Fatal("no payments-outage scenario")
+	}
+	p := NewPlatform(sc)
+	reg, err := p.Tools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, ok := reg.Get("page_team")
+	if !ok {
+		t.Fatal("no page_team tool")
+	}
+	ctx := context.Background()
+
+	_, err = page.ExecuteJSON(ctx, json.RawMessage(`{"team":"payments-gateway","summary":"503s"}`))
+	if err == nil || !strings.Contains(err.Error(), "checkout, payments") {
+		t.Fatalf("paging an unknown team: err = %v, want the scenario's teams listed", err)
+	}
+	if got := p.Actions(); len(got) != 0 {
+		t.Fatalf("a failed page was recorded: %v", got)
+	}
+
+	if _, err := page.ExecuteJSON(ctx, json.RawMessage(`{"team":"payments","summary":"503s"}`)); err != nil {
+		t.Fatalf("paging the payments team: %v", err)
+	}
+	if got := p.Actions(); !slices.Equal(got, []string{"page_team payments"}) {
+		t.Fatalf("actions = %v, want [page_team payments]", got)
+	}
+}
+
+// TestCheckEvalFlags checks that -eval and -record refuse the flags they
+// would otherwise ignore.
+func TestCheckEvalFlags(t *testing.T) {
+	for _, c := range []struct {
+		set  []string
+		want string
+	}{
+		{[]string{"eval"}, ""},
+		{[]string{"record", "eval"}, ""},
+		{[]string{"eval", "traces"}, "-traces does not apply"},
+		{[]string{"incident", "record", "yes"}, "-incident, -yes do not apply"},
+	} {
+		err := checkEvalFlags(c.set)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%v: unexpected error %v", c.set, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%v: err = %v, want it to contain %q", c.set, err, c.want)
+		}
+	}
+}

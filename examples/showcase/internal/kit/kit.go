@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/YasserCR/galdor/pkg/provider"
 	"github.com/YasserCR/galdor/pkg/replay"
@@ -25,7 +26,8 @@ const ScriptedModel = "scripted-1"
 //
 // When LLM_PROVIDER is set it builds that provider with
 // providerset.FromEnv (LLM_API_KEY, LLM_BASE_URL and LLM_HTTP_TIMEOUT
-// apply) and takes the model ID from LLM_MODEL. Otherwise it returns
+// apply), retries its rate limits and server errors, and takes the
+// model ID from LLM_MODEL. Otherwise it returns
 // scripted, which answers to ScriptedModel.
 func Model(scripted provider.Provider) (provider.Provider, string, error) {
 	if os.Getenv("LLM_PROVIDER") == "" {
@@ -39,8 +41,13 @@ func Model(scripted provider.Provider) (provider.Provider, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	return p, model, nil
+	return provider.Retry(p, liveRetry), model, nil
 }
+
+// liveRetry retries a live model's rate limits and server errors, so a
+// passing overload does not end a run. A provider that asks for a wait
+// of up to a minute, as free tiers do, gets it.
+var liveRetry = provider.RetryConfig{MaxAttempts: 5, MaxDelay: time.Minute}
 
 // Live reports whether Model returns a live provider.
 func Live() bool { return os.Getenv("LLM_PROVIDER") != "" }

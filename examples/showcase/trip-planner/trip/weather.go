@@ -122,7 +122,7 @@ func NewWeather(cfg WeatherConfig) (*a2a.Server, error) {
 	}
 	hooks := observability.TraceHooks[agent.State](cfg.Tracer, observability.AsAgent("weather", card.Description))
 
-	return a2a.NewServer(card, a2a.HandlerFunc(func(ctx context.Context, t *a2a.Task) error {
+	srv := a2a.NewServer(card, a2a.HandlerFunc(func(ctx context.Context, t *a2a.Task) error {
 		question := t.History[len(t.History)-1].Text()
 		status := a2a.AgentText("Looking up the typical weather.")
 		t.SetStatus(a2a.TaskStateWorking, &status)
@@ -137,7 +137,11 @@ func NewWeather(cfg WeatherConfig) (*a2a.Server, error) {
 		t.AddArtifact(a2a.Artifact{Name: "weather", Parts: []a2a.Part{a2a.TextPart(final.FinalText)}})
 		t.SetStatus(a2a.TaskStateCompleted, nil)
 		return nil
-	})), nil
+	}))
+	// Continue the planner's trace: its client sends the trace context
+	// with every call, so this agent's spans join the planner's trace.
+	srv.Tracer = cfg.Tracer
+	return srv, nil
 }
 
 // mentioned returns the first of names that text mentions.
