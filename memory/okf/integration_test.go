@@ -18,11 +18,11 @@ func TestIntegration_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Len: %v", err)
 	}
-	if n != 3 {
-		t.Fatalf("indexed %d chunks, want 3", n)
+	if n != len(fixtureConcepts) {
+		t.Fatalf("indexed %d chunks, want %d", n, len(fixtureConcepts))
 	}
 
-	// "past_due" appears only in the subscriptions table.
+	// "lifecycle state" sits in the subscriptions table's description.
 	res, err := s.Retrieve(ctx, memory.Query{Text: "past_due lifecycle state", K: 3})
 	if err != nil {
 		t.Fatalf("Retrieve: %v", err)
@@ -35,8 +35,8 @@ func TestIntegration_EndToEnd(t *testing.T) {
 	if delErr := s.Delete(ctx, "tables/subscriptions"); delErr != nil {
 		t.Fatalf("Delete: %v", delErr)
 	}
-	if n, _ = s.Len(ctx); n != 2 {
-		t.Fatalf("after delete Len = %d, want 2", n)
+	if n, _ = s.Len(ctx); n != len(fixtureConcepts)-1 {
+		t.Fatalf("after delete Len = %d, want %d", n, len(fixtureConcepts)-1)
 	}
 	res, err = s.Retrieve(ctx, memory.Query{Text: "past_due lifecycle state", K: 3})
 	if err != nil {

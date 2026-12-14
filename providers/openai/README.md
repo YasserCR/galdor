@@ -1,6 +1,7 @@
 # providers/openai
 
-galdor adapter for [OpenAI's Chat Completions API](https://platform.openai.com/docs/api-reference/chat).
+galdor adapter for OpenAI's [Chat Completions API](https://platform.openai.com/docs/api-reference/chat)
+and [Responses API](https://platform.openai.com/docs/api-reference/responses).
 
 Because the Chat Completions surface is the *de facto* wire standard for
 many providers, the same adapter targets all of them via the `BaseURL`
@@ -34,7 +35,7 @@ func main() {
 
     maxTokens := 256
     resp, err := p.Generate(context.Background(), provider.Request{
-        Model:     "gpt-4o-mini",
+        Model:     "gpt-4.1-mini",
         MaxTokens: &maxTokens,
         Messages: []schema.Message{
             schema.SystemMessage("Reply briefly."),
@@ -47,6 +48,45 @@ func main() {
     println(resp.Message.Text())
 }
 ```
+
+### The Responses API
+
+Chat Completions is the default. Set `API: openai.APIResponses` to use
+`/v1/responses` instead. OpenAI's GPT-6 models need it to use function
+tools with reasoning: Chat Completions rejects that combination with a
+400.
+
+```go
+p, _ := openai.New(openai.Config{
+    APIKey: os.Getenv("OPENAI_API_KEY"),
+    API:    openai.APIResponses,
+})
+resp, _ := p.Generate(ctx, provider.Request{
+    Model:     "gpt-6-luna",
+    Tools:     tools,
+    Reasoning: &provider.ReasoningConfig{Enabled: true, Effort: provider.ReasoningEffortMedium},
+    Messages:  msgs,
+})
+```
+
+Everything in `provider.Request` maps the same way, with these
+differences:
+
+- Requests are sent with `store: false`: OpenAI keeps no conversation
+  state, and the whole history goes with every request, as with Chat
+  Completions.
+- Reasoning comes back as thinking parts: the reasoning summary as the
+  text, the encrypted reasoning as `Signature`. Keep the assistant
+  message as returned and send it back on the next turn; the model then
+  continues from its own reasoning across tool calls.
+- `StopSequences` is rejected with `provider.ErrInvalidRequest`: the
+  Responses API has no stop sequences.
+- `MaxTokens` is sent as `max_output_tokens`, which the API requires to
+  be at least 16.
+
+OpenAI-compatible servers mostly implement Chat Completions only, so
+keep the default when `BaseURL` points elsewhere. With `providerset`,
+the provider name `openai-responses` selects this mode.
 
 ### Targeting OpenAI-compatible providers
 
@@ -110,10 +150,10 @@ Provider-specific quirks the adapter accommodates:
   `"current token plan not support model"`. The adapter returns
   `provider.ErrServer` with the full message in `APIError.Message`.
 
-## What it covers (Phase 1)
+## What it covers
 
 - `Generate` (non-streaming) and `Stream` (SSE) against
-  `/v1/chat/completions`.
+  `/v1/chat/completions`, or `/v1/responses` with `APIResponses`.
 - System prompts as `role=system` messages.
 - Tool calls in both directions: assistant `tool_calls`, tool results
   as `role=tool` messages with `tool_call_id`.
@@ -151,6 +191,10 @@ export OPENAI_BASE_URL=https://...       # the provider's chat-completions endpo
 export OPENAI_MODEL=MiniMax-M1           # an alias accepted by that provider
 go test -tags=integration -race ./...
 ```
+
+The Responses API tests (`responses_integration_test.go`) always run
+against `api.openai.com`, on `gpt-5.4-nano`, `gpt-6-luna` and
+`gpt-4.1-mini`.
 
 The integration suite uses minimal prompts and caps `MaxTokens` at 32,
 keeping the cost of a full run well under one US cent.

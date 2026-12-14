@@ -9,6 +9,7 @@ It is the closest thing galdor has to LiteLLM's "set a name, get a client" surfa
 ```go
 type Config struct {
     Provider   string        // "anthropic" | "openai" | "google" | "bedrock"
+                             //   "openai-responses": OpenAI over the Responses API
                              //   or an OpenAI-compatible alias:
                              //   "groq" | "together" | "mistral" | "minimax"
                              //   | "deepseek" | "vllm" | "ollama"
@@ -111,7 +112,7 @@ func main() {
     }
 
     resp, err := p.Generate(context.Background(), provider.Request{
-        Model: "gpt-4o-mini",
+        Model: "gpt-4.1-mini",
         Messages: []schema.Message{
             schema.UserMessage("Say hi in one word."),
         },

@@ -2,57 +2,59 @@ package observability
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/YasserCR/galdor/pkg/provider"
 	"github.com/YasserCR/galdor/pkg/schema"
 )
 
-// InstrumentOption configures the provider instrumentation. Use
-// WithCaptureContent to opt into recording prompt + completion
-// payloads on each span.
+// InstrumentOption configures InstrumentProvider, InstrumentTool and
+// InstrumentRegistry.
 type InstrumentOption func(*instrumentOpts)
 
 type instrumentOpts struct {
 	captureContent   bool
 	captureReasoning bool
+	meter            metric.Meter
 }
 
-// WithCaptureContent enables recording of the request messages
-// (`gen_ai.prompt`) and the response message (`gen_ai.completion`)
-// as JSON-encoded span attributes. Off by default because prompts
-// frequently contain user PII, secrets or proprietary data that
-// shouldn't end up in a shared trace store without explicit
+// WithCaptureContent records content on the spans: the request messages
+// (gen_ai.input.messages), the response message (gen_ai.output.messages)
+// and the tools offered (gen_ai.tool.definitions) on provider spans, and
+// the call's arguments and result (gen_ai.tool.call.arguments,
+// gen_ai.tool.call.result) on tool spans. Replay needs it. Off by default
+// because prompts frequently contain user PII, secrets or proprietary
+// data that shouldn't end up in a shared trace store without explicit
 // consent. Turn it on for local debugging and eval runs.
 func WithCaptureContent(enabled bool) InstrumentOption {
 	return func(o *instrumentOpts) { o.captureContent = enabled }
 }
 
-// WithCaptureReasoning enables recording the model's reasoning /
-// chain-of-thought (`gen_ai.reasoning`) as a JSON-encoded span
-// attribute. The reasoning is read from the schema.ContentTypeThinking
-// parts on the response message, so it only appears when an upstream
-// provider surfaces them (e.g. provider.ExtractThinkingBlocks, or a
-// native reasoning provider).
-//
-// Independent of WithCaptureContent: you can capture reasoning without
-// the full prompt/completion, or vice versa. Off by default because
-// reasoning is frequently more sensitive than the final answer.
+// WithCaptureReasoning adds the model's reasoning to
+// gen_ai.output.messages, as reasoning parts. It applies together with
+// WithCaptureContent. The reasoning is read from the thinking parts of
+// the response message, so it only appears when the provider surfaces
+// them. Off by default because reasoning is frequently more sensitive
+// than the final answer. Replaying a run whose model reasoned across
+// tool calls needs it, since the reasoning goes back to the model on the
+// next turn.
 func WithCaptureReasoning(enabled bool) InstrumentOption {
 	return func(o *instrumentOpts) { o.captureReasoning = enabled }
 }
 
-// InstrumentProvider returns a provider.Provider that wraps p and
-// emits a span around every Generate / Stream call. Spans carry the
-// gen_ai.* attributes from the request and response (model, token
-// counts, stop reason) and galdor.provider.name for filtering.
+// InstrumentProvider returns a provider.Provider that wraps p and emits a
+// span around every Generate / Stream call, following the GenAI semantic
+// conventions for inference spans: named "chat {model}", of kind CLIENT,
+// with the request parameters, response model and ID, finish reasons,
+// token usage and, on failure, error.type.
 //
 // The underlying provider's Name() and Capabilities() pass through
 // without instrumentation overhead.
@@ -67,25 +69,68 @@ func InstrumentProvider(p provider.Provider, tracer trace.Tracer, opts ...Instru
 	for _, o := range opts {
 		o(&cfg)
 	}
-	return &instrumentedProvider{inner: p, tracer: tracer, opts: cfg}
+	return &instrumentedProvider{
+		inner:   p,
+		tracer:  tracer,
+		opts:    cfg,
+		metrics: newInferenceMetrics(cfg.meter),
+	}
 }
 
 type instrumentedProvider struct {
-	inner  provider.Provider
-	tracer trace.Tracer
-	opts   instrumentOpts
+	inner   provider.Provider
+	tracer  trace.Tracer
+	opts    instrumentOpts
+	metrics *inferenceMetrics
 }
 
 func (i *instrumentedProvider) Name() string                        { return i.inner.Name() }
 func (i *instrumentedProvider) Capabilities() provider.Capabilities { return i.inner.Capabilities() }
 
-func (i *instrumentedProvider) Generate(ctx context.Context, req provider.Request) (resp *provider.Response, err error) {
-	ctx, span := i.tracer.Start(ctx, SpanProviderGenerate, trace.WithAttributes(
-		attribute.String(AttrGenAISystem, i.inner.Name()),
-		attribute.String(AttrGaldorProvider, i.inner.Name()),
+// spanName is "{operation} {model}", or the operation alone.
+func spanName(operation, target string) string {
+	if target == "" {
+		return operation
+	}
+	return operation + " " + target
+}
+
+// startSpan opens the span for one call and stamps the request side.
+func (i *instrumentedProvider) startSpan(ctx context.Context, req provider.Request, streaming bool) (context.Context, trace.Span, call) {
+	c := call{
+		provider:      semconvProviderName(i.inner.Name()),
+		requestModel:  req.Model,
+		inputModality: inputModality(req.Messages),
+		agent:         agentFromContext(ctx),
+	}
+	outputType := "text"
+	if req.ResponseFormat != nil {
+		outputType = "json"
+	}
+	attrs := []attribute.KeyValue{
+		attribute.String(AttrGenAIOperationName, OperationChat),
+		attribute.String(AttrGenAIProviderName, c.provider),
 		attribute.String(AttrGenAIRequestModel, req.Model),
-		attribute.Bool(AttrGaldorStreaming, false),
-	))
+		attribute.String(AttrGenAIOutputType, outputType),
+		attribute.Bool(AttrGaldorStreaming, streaming),
+	}
+	if c.agent != "" {
+		attrs = append(attrs, attribute.String(AttrGenAIAgentName, c.agent))
+	}
+	if req.MaxTokens != nil {
+		attrs = append(attrs, attribute.Int(AttrGenAIRequestMaxTokens, *req.MaxTokens))
+	}
+	if req.Temperature != nil {
+		attrs = append(attrs, attribute.Float64(AttrGenAIRequestTemperature, *req.Temperature))
+	}
+	if req.TopP != nil {
+		attrs = append(attrs, attribute.Float64(AttrGenAIRequestTopP, *req.TopP))
+	}
+	if len(req.StopSequences) > 0 {
+		attrs = append(attrs, attribute.StringSlice(AttrGenAIRequestStopSequences, req.StopSequences))
+	}
+	ctx, span := i.tracer.Start(ctx, spanName(OperationChat, req.Model),
+		trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))
 	if runID := resolveRunID(ctx); runID != "" {
 		span.SetAttributes(attribute.String(AttrGaldorRunID, runID))
 	}
@@ -95,65 +140,128 @@ func (i *instrumentedProvider) Generate(ctx context.Context, req provider.Reques
 	if i.opts.captureContent {
 		captureRequestContent(span, req)
 	}
+	return ctx, span, c
+}
+
+func (i *instrumentedProvider) Generate(ctx context.Context, req provider.Request) (resp *provider.Response, err error) {
+	start := time.Now()
+	ctx, span, c := i.startSpan(ctx, req, false)
 	defer func() {
+		var usage *schema.Usage
 		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
+			c.errType = errorType(err)
+			recordSpanError(span, err, c.errType)
 		} else if resp != nil {
-			span.SetAttributes(
-				attribute.String(AttrGenAIResponseModel, resp.Model),
-				attribute.String(AttrGenAIResponseFinish, string(resp.StopReason)),
-				attribute.Int(AttrGenAIUsageInputTokens, resp.Usage.InputTokens),
-				attribute.Int(AttrGenAIUsageOutputTokens, resp.Usage.OutputTokens),
-			)
-			if i.opts.captureContent {
-				if v := encodeMessage(resp.Message); v != "" {
-					span.SetAttributes(attribute.String(AttrGenAICompletion, v))
-				}
-			}
-			if i.opts.captureReasoning {
-				if v := encodeThinking(resp.Message); v != "" {
-					span.SetAttributes(attribute.String(AttrGenAIReasoning, v))
-				}
-			}
+			c.responseModel = resp.Model
+			usage = &resp.Usage
+			setResponseAttrs(span, resp.ID, resp.Model, resp.StopReason, resp.Usage)
+			captureResponseContent(span, resp.Message, i.opts)
 		}
+		i.metrics.record(ctx, c, time.Since(start), usage)
 		span.End()
 	}()
 	return i.inner.Generate(ctx, req)
 }
 
 func (i *instrumentedProvider) Stream(ctx context.Context, req provider.Request) (provider.StreamReader, error) {
-	ctx, span := i.tracer.Start(ctx, SpanProviderStream, trace.WithAttributes(
-		attribute.String(AttrGenAISystem, i.inner.Name()),
-		attribute.String(AttrGaldorProvider, i.inner.Name()),
-		attribute.String(AttrGenAIRequestModel, req.Model),
-		attribute.Bool(AttrGaldorStreaming, true),
-	))
-	if runID := resolveRunID(ctx); runID != "" {
-		span.SetAttributes(attribute.String(AttrGaldorRunID, runID))
-	}
-	if label := SpanLabelFromContext(ctx); label != "" {
-		span.SetAttributes(attribute.String(AttrGaldorSpanLabel, label))
-	}
-	if i.opts.captureContent {
-		captureRequestContent(span, req)
-	}
+	start := time.Now()
+	ctx, span, c := i.startSpan(ctx, req, true)
 	reader, err := i.inner.Stream(ctx, req)
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		c.errType = errorType(err)
+		recordSpanError(span, err, c.errType)
+		i.metrics.record(ctx, c, time.Since(start), nil)
 		span.End()
 		return nil, err
 	}
 	is := &instrumentedStream{
-		inner:            reader,
-		span:             span,
-		captureContent:   i.opts.captureContent,
-		captureReasoning: i.opts.captureReasoning,
-		done:             make(chan struct{}),
+		inner:   reader,
+		span:    span,
+		opts:    i.opts,
+		metrics: i.metrics,
+		call:    c,
+		start:   start,
+		done:    make(chan struct{}),
 	}
 	go is.watchAbandon(ctx)
 	return is, nil
+}
+
+// recordSpanError marks span as failed with err and its error.type.
+func recordSpanError(span trace.Span, err error, errType string) {
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
+	span.SetAttributes(attribute.String(AttrErrorType, errType))
+}
+
+// setResponseAttrs stamps the response ID, model, finish reason and usage.
+func setResponseAttrs(span trace.Span, id, model string, stop schema.StopReason, u schema.Usage) {
+	attrs := []attribute.KeyValue{
+		attribute.Int(AttrGenAIUsageInputTokens, u.InputTokens),
+		attribute.Int(AttrGenAIUsageOutputTokens, u.OutputTokens),
+	}
+	if id != "" {
+		attrs = append(attrs, attribute.String(AttrGenAIResponseID, id))
+	}
+	if model != "" {
+		attrs = append(attrs, attribute.String(AttrGenAIResponseModel, model))
+	}
+	if stop != "" {
+		attrs = append(attrs,
+			attribute.StringSlice(AttrGenAIResponseFinish, []string{semconvFinishReason(stop)}),
+			attribute.String(AttrGaldorStopReason, string(stop)))
+	}
+	if u.CacheReadTokens > 0 {
+		attrs = append(attrs, attribute.Int(AttrGenAIUsageCacheReadInputTokens, u.CacheReadTokens))
+	}
+	if u.CacheCreationTokens > 0 {
+		attrs = append(attrs, attribute.Int(AttrGenAIUsageCacheWriteInputTokens, u.CacheCreationTokens))
+	}
+	if u.ReasoningTokens > 0 {
+		attrs = append(attrs, attribute.Int(AttrGenAIUsageReasoningOutputTokens, u.ReasoningTokens))
+	}
+	span.SetAttributes(attrs...)
+}
+
+// captureRequestContent records the request messages, the tools offered
+// and the tool choice. Gated by the caller on WithCaptureContent.
+func captureRequestContent(span trace.Span, req provider.Request) {
+	if v := encodeInputMessages(req.Messages); v != "" {
+		span.SetAttributes(attribute.String(AttrGenAIInputMessages, v))
+	}
+	if v := encodeToolDefinitions(req.Tools); v != "" {
+		span.SetAttributes(attribute.String(AttrGenAIToolDefinitions, v))
+	}
+	if req.ToolChoice != "" {
+		span.SetAttributes(attribute.String(AttrGaldorToolChoice, string(req.ToolChoice)))
+	}
+}
+
+// captureResponseContent records the response message as far as the
+// options allow: all of it with WithCaptureContent (reasoning only with
+// WithCaptureReasoning too), only its reasoning with WithCaptureReasoning
+// alone, nothing otherwise.
+func captureResponseContent(span trace.Span, msg schema.Message, o instrumentOpts) {
+	if !o.captureContent {
+		if !o.captureReasoning {
+			return
+		}
+		msg = reasoningOnly(msg)
+	}
+	if v := encodeOutputMessage(msg, o.captureReasoning); v != "" {
+		span.SetAttributes(attribute.String(AttrGenAIOutputMessages, v))
+	}
+}
+
+// reasoningOnly is m with everything but its reasoning removed.
+func reasoningOnly(m schema.Message) schema.Message {
+	out := schema.Message{Role: m.Role}
+	for _, p := range m.Content {
+		if p.Type == schema.ContentTypeThinking || p.Type == schema.ContentTypeRedactedThinking {
+			out.Content = append(out.Content, p)
+		}
+	}
+	return out
 }
 
 // instrumentedStream wraps a StreamReader so the span ends only when
@@ -161,16 +269,27 @@ func (i *instrumentedProvider) Stream(ctx context.Context, req provider.Request)
 // usage and stop reason — both observed on the terminal event — are
 // recorded as span attributes.
 type instrumentedStream struct {
-	inner            provider.StreamReader
-	span             trace.Span
-	captureContent   bool
-	captureReasoning bool
-	collectedText    []byte          // text fragments concatenated when captureContent is on
-	reasoningParts   []string        // thinking parts pulled from the terminal event's Message
-	finalMessage     *schema.Message // populated from the terminal event when it carries non-reasoning content
-	final            struct {
+	inner      provider.StreamReader
+	span       trace.Span
+	opts       instrumentOpts
+	metrics    *inferenceMetrics
+	call       call
+	start      time.Time
+	firstChunk bool // first chunk of output seen
+
+	// The response message, assembled when content capture is on: text
+	// and tool calls from the deltas, reasoning from the terminal event.
+	text      []byte
+	toolOrder []string
+	tools     map[string]*schema.ToolCall
+	thinking  []schema.ContentPart
+	stopMsg   *schema.Message // the terminal event's message, when it carries more than reasoning
+
+	final struct {
 		stop    schema.StopReason
 		usage   schema.Usage
+		model   string
+		id      string
 		hasStop bool
 	}
 	mu    sync.Mutex    // guards ended (Recv/Close vs the ctx watcher)
@@ -195,8 +314,10 @@ func (s *instrumentedStream) watchAbandon(ctx context.Context) {
 		s.ended = true
 		close(s.done)
 		s.mu.Unlock()
-		s.span.RecordError(ctx.Err())
-		s.span.SetStatus(codes.Error, ctx.Err().Error())
+		c := s.call
+		c.errType = errorType(ctx.Err())
+		recordSpanError(s.span, ctx.Err(), c.errType)
+		s.metrics.record(context.WithoutCancel(ctx), c, time.Since(s.start), nil)
 		s.span.End()
 	case <-s.done:
 	}
@@ -204,79 +325,127 @@ func (s *instrumentedStream) watchAbandon(ctx context.Context) {
 
 func (s *instrumentedStream) Recv(ctx context.Context) (provider.Event, error) {
 	ev, err := s.inner.Recv(ctx)
+	if err == nil && !s.firstChunk && isOutputChunk(ev) {
+		s.firstChunk = true
+		elapsed := time.Since(s.start)
+		s.span.SetAttributes(attribute.Float64(AttrGenAIResponseTimeToFirstChunk, elapsed.Seconds()))
+		s.metrics.recordFirstChunk(ctx, s.call, elapsed)
+	}
 	switch {
 	case errors.Is(err, io.EOF):
-		s.endSpan(nil)
+		s.endSpan(ctx, nil)
 	case err != nil:
-		s.endSpan(err)
-	case ev.Type == provider.EventContentDelta && s.captureContent:
-		s.collectedText = append(s.collectedText, ev.ContentDelta...)
+		s.endSpan(ctx, err)
+	case ev.Type == provider.EventMessageStart:
+		if ev.Model != "" {
+			s.final.model = ev.Model
+		}
+		if ev.ResponseID != "" {
+			s.final.id = ev.ResponseID
+		}
+	case ev.Type == provider.EventContentDelta && s.opts.captureContent:
+		s.text = append(s.text, ev.ContentDelta...)
+	case ev.Type == provider.EventToolCallDelta && s.opts.captureContent && ev.ToolCallDelta != nil:
+		s.addToolDelta(ev.ToolCallDelta)
 	case ev.Type == provider.EventMessageStop:
 		s.final.stop = ev.StopReason
 		s.final.usage = ev.Usage
 		s.final.hasStop = true
-		if (s.captureContent || s.captureReasoning) && ev.Message != nil {
-			// Pull reasoning out regardless of message shape.
+		if ev.Model != "" {
+			s.final.model = ev.Model
+		}
+		if ev.ResponseID != "" {
+			s.final.id = ev.ResponseID
+		}
+		if (s.opts.captureContent || s.opts.captureReasoning) && ev.Message != nil {
 			for _, p := range ev.Message.Content {
-				if p.Type == schema.ContentTypeThinking && p.Text != "" {
-					s.reasoningParts = append(s.reasoningParts, p.Text)
+				if p.Type == schema.ContentTypeThinking || p.Type == schema.ContentTypeRedactedThinking {
+					s.thinking = append(s.thinking, p)
 				}
 			}
-			// Adopt the terminal Message as the authoritative completion
-			// only when it carries non-reasoning content (text / tool
-			// calls). A reasoning-only message (the streaming-capture
-			// case) must NOT displace the text reassembled from deltas.
-			if messageHasNonThinking(ev.Message) {
+			// A terminal message with text or tool calls is the
+			// adapter's own assembly of the reply; prefer it.
+			if s.opts.captureContent && messageHasNonThinking(ev.Message) {
 				cp := *ev.Message
-				s.finalMessage = &cp
+				s.stopMsg = &cp
 			}
 		}
 	}
 	return ev, err
 }
 
+// addToolDelta folds a tool-call fragment into the assembled message.
+func (s *instrumentedStream) addToolDelta(d *provider.ToolCallDelta) {
+	if d.ID == "" {
+		return
+	}
+	if s.tools == nil {
+		s.tools = map[string]*schema.ToolCall{}
+	}
+	tc, ok := s.tools[d.ID]
+	if !ok {
+		tc = &schema.ToolCall{ID: d.ID}
+		s.tools[d.ID] = tc
+		s.toolOrder = append(s.toolOrder, d.ID)
+	}
+	if d.Name != "" {
+		tc.Name = d.Name
+	}
+	if d.Signature != "" {
+		tc.Signature = d.Signature
+	}
+	tc.Arguments = append(tc.Arguments, d.ArgumentsDelta...)
+}
+
+// isOutputChunk reports whether ev carries new, non-empty output.
+func isOutputChunk(ev provider.Event) bool {
+	switch ev.Type {
+	case provider.EventContentDelta:
+		return ev.ContentDelta != ""
+	case provider.EventToolCallDelta:
+		return ev.ToolCallDelta != nil
+	}
+	return false
+}
+
 func (s *instrumentedStream) Close() error {
-	s.endSpan(nil)
+	s.endSpan(context.Background(), nil)
 	return s.inner.Close()
 }
 
-// assembledMessage returns the final assistant message captured
-// during streaming. If the adapter surfaced a complete Message on
-// EventMessageStop we use it verbatim; otherwise we synthesize one
-// from the concatenated text deltas.
+// assembledMessage returns the streamed reply: the adapter's terminal
+// message when it carries text or tool calls, otherwise the text and tool
+// calls rebuilt from the deltas. Reasoning comes from the terminal event.
 func (s *instrumentedStream) assembledMessage() schema.Message {
-	if s.finalMessage != nil {
-		return *s.finalMessage
-	}
-	if len(s.collectedText) == 0 && len(s.reasoningParts) == 0 {
-		return schema.Message{}
+	if s.stopMsg != nil {
+		return *s.stopMsg
 	}
 	msg := schema.Message{Role: schema.RoleAssistant}
-	if len(s.collectedText) > 0 {
-		msg.Content = append(msg.Content, schema.TextPart(string(s.collectedText)))
+	msg.Content = append(msg.Content, s.thinking...)
+	if len(s.text) > 0 {
+		msg.Content = append(msg.Content, schema.TextPart(string(s.text)))
 	}
-	for _, r := range s.reasoningParts {
-		msg.Content = append(msg.Content, schema.ThinkingPart(r))
+	for _, id := range s.toolOrder {
+		msg.ToolCalls = append(msg.ToolCalls, *s.tools[id])
 	}
 	return msg
 }
 
 // messageHasNonThinking reports whether m carries any content other than
-// reasoning (text, images, tool calls) — i.e. whether it can stand in as
-// the authoritative completion message.
+// reasoning (text, images, tool calls).
 func messageHasNonThinking(m *schema.Message) bool {
 	if len(m.ToolCalls) > 0 {
 		return true
 	}
 	for _, p := range m.Content {
-		if p.Type != schema.ContentTypeThinking {
+		if p.Type != schema.ContentTypeThinking && p.Type != schema.ContentTypeRedactedThinking {
 			return true
 		}
 	}
 	return false
 }
 
-func (s *instrumentedStream) endSpan(err error) {
+func (s *instrumentedStream) endSpan(ctx context.Context, err error) {
 	s.mu.Lock()
 	if s.ended {
 		s.mu.Unlock()
@@ -285,132 +454,18 @@ func (s *instrumentedStream) endSpan(err error) {
 	s.ended = true
 	close(s.done) // stop the abandonment watcher
 	s.mu.Unlock()
+	c := s.call
+	c.responseModel = s.final.model
+	var usage *schema.Usage
 	if err != nil {
-		s.span.RecordError(err)
-		s.span.SetStatus(codes.Error, err.Error())
+		c.errType = errorType(err)
+		recordSpanError(s.span, err, c.errType)
 	}
 	if s.final.hasStop {
-		s.span.SetAttributes(
-			attribute.String(AttrGenAIResponseFinish, string(s.final.stop)),
-			attribute.Int(AttrGenAIUsageInputTokens, s.final.usage.InputTokens),
-			attribute.Int(AttrGenAIUsageOutputTokens, s.final.usage.OutputTokens),
-		)
+		usage = &s.final.usage
+		setResponseAttrs(s.span, s.final.id, s.final.model, s.final.stop, s.final.usage)
 	}
-	if s.captureContent || s.captureReasoning {
-		msg := s.assembledMessage()
-		if s.captureContent {
-			if v := encodeMessage(msg); v != "" {
-				s.span.SetAttributes(attribute.String(AttrGenAICompletion, v))
-			}
-		}
-		if s.captureReasoning {
-			if v := encodeThinking(msg); v != "" {
-				s.span.SetAttributes(attribute.String(AttrGenAIReasoning, v))
-			}
-		}
-	}
+	captureResponseContent(s.span, s.assembledMessage(), s.opts)
+	s.metrics.record(context.WithoutCancel(ctx), c, time.Since(s.start), usage)
 	s.span.End()
-}
-
-// encodeMessages marshals a slice of schema.Message to a compact
-// JSON string suitable for stuffing in a span attribute. Empty
-// input returns "" so callers can branch on the result.
-func encodeMessages(msgs []schema.Message) string {
-	if len(msgs) == 0 {
-		return ""
-	}
-	b, err := json.Marshal(msgs)
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
-
-// captureRequestContent records the request-side fingerprint surface
-// (prompt + tools + tool_choice) on the span. The tool fields matter for
-// replay: the fingerprint folds them in, so a recorded fixture must carry
-// them or it can never match a live tool-using request. Gated by the
-// caller on WithCaptureContent.
-func captureRequestContent(span trace.Span, req provider.Request) {
-	if v := encodeMessages(req.Messages); v != "" {
-		span.SetAttributes(attribute.String(AttrGenAIPrompt, v))
-	}
-	if v := encodeTools(req.Tools); v != "" {
-		span.SetAttributes(attribute.String(AttrGenAIRequestTools, v))
-	}
-	if req.ToolChoice != "" {
-		span.SetAttributes(attribute.String(AttrGenAIRequestToolChoice, string(req.ToolChoice)))
-	}
-}
-
-// encodeTools marshals the request's tool set to JSON. The same value the
-// replay fingerprint marshals, so the capture round-trips exactly. Empty
-// input returns "" so no attribute is emitted for tool-less requests.
-func encodeTools(tools []schema.ToolDef) string {
-	if len(tools) == 0 {
-		return ""
-	}
-	b, err := json.Marshal(tools)
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
-
-// encodeMessage marshals the completion message to JSON, EXCLUDING any
-// reasoning (thinking) parts — those are captured separately under
-// gen_ai.reasoning so gen_ai.completion stays the clean answer. Used only
-// for the completion attribute.
-func encodeMessage(m schema.Message) string {
-	if m.Role == "" && len(m.Content) == 0 && len(m.ToolCalls) == 0 {
-		return ""
-	}
-	// Drop thinking parts so completion mirrors what downstream consumers
-	// expect (the answer, no chain-of-thought).
-	if hasThinking(m) {
-		clean := m
-		clean.Content = make([]schema.ContentPart, 0, len(m.Content))
-		for _, p := range m.Content {
-			if p.Type != schema.ContentTypeThinking {
-				clean.Content = append(clean.Content, p)
-			}
-		}
-		m = clean
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
-
-// hasThinking reports whether m carries any reasoning part.
-func hasThinking(m schema.Message) bool {
-	for _, p := range m.Content {
-		if p.Type == schema.ContentTypeThinking {
-			return true
-		}
-	}
-	return false
-}
-
-// encodeThinking marshals the reasoning text of every thinking part on
-// m to a compact JSON string array, or "" when there is none. Kept
-// separate from gen_ai.completion so reasoning can be captured (and
-// queried) on its own.
-func encodeThinking(m schema.Message) string {
-	var parts []string
-	for _, p := range m.Content {
-		if p.Type == schema.ContentTypeThinking && p.Text != "" {
-			parts = append(parts, p.Text)
-		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	b, err := json.Marshal(parts)
-	if err != nil {
-		return ""
-	}
-	return string(b)
 }

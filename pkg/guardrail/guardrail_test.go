@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/YasserCR/galdor/pkg/provider"
 	"github.com/YasserCR/galdor/pkg/schema"
 	"github.com/YasserCR/galdor/pkg/testprovider"
 )
@@ -349,5 +350,38 @@ func TestLLMJudge_ReasoningOnlyIsNothingToJudge(t *testing.T) {
 	}
 	if err := j.CheckOutput(context.Background(), msg); err != nil {
 		t.Fatalf("a reasoning-only message must pass without a model call, got %v", err)
+	}
+}
+
+// truncatingJudge answers like a reasoning model whose output cap ran
+// out while it was thinking: no text, stop reason max_tokens. It keeps
+// the cap it was given.
+type truncatingJudge struct{ maxTokens int }
+
+func (*truncatingJudge) Name() string                        { return "truncating" }
+func (*truncatingJudge) Capabilities() provider.Capabilities { return provider.Capabilities{} }
+func (*truncatingJudge) Stream(context.Context, provider.Request) (provider.StreamReader, error) {
+	return nil, provider.ErrUnsupported
+}
+func (p *truncatingJudge) Generate(_ context.Context, req provider.Request) (*provider.Response, error) {
+	p.maxTokens = *req.MaxTokens
+	return &provider.Response{
+		Message:    schema.Message{Role: schema.RoleAssistant},
+		StopReason: schema.StopReasonMaxTokens,
+	}, nil
+}
+
+func TestLLMJudge_TruncatedReplyIsAnEvalFailure(t *testing.T) {
+	t.Parallel()
+	p := &truncatingJudge{}
+	err := LLMJudge{Provider: p, Model: "x"}.CheckInput(context.Background(), schema.UserMessage("hello"))
+	if !errors.Is(err, ErrEvalFailed) || errors.Is(err, ErrBlocked) {
+		t.Fatalf("err = %v, want ErrEvalFailed and not a block", err)
+	}
+	if !strings.Contains(err.Error(), "MaxTokens") {
+		t.Errorf("err = %v, want it to name MaxTokens", err)
+	}
+	if p.maxTokens != 2048 {
+		t.Errorf("default cap sent = %d, want 2048", p.maxTokens)
 	}
 }

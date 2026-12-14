@@ -66,6 +66,7 @@ type streamReader struct {
 	model      string
 	usage      schema.Usage
 	stopReason schema.StopReason
+	calledTool bool // a function call was streamed
 	started    bool
 	stopped    bool
 	closed     bool
@@ -130,7 +131,7 @@ func (r *streamReader) Recv(ctx context.Context) (provider.Event, error) {
 				r.stopped = true
 				return provider.Event{
 					Type:       provider.EventMessageStop,
-					StopReason: r.stopReason,
+					StopReason: toolAwareStop(r.stopReason, r.calledTool),
 					Usage:      r.usage,
 					Model:      r.model,
 					Message:    r.stopMessage(),
@@ -202,8 +203,9 @@ func (r *streamReader) handleFrame(f *generateResponse) {
 	if !r.started {
 		r.started = true
 		r.pending = append(r.pending, provider.Event{
-			Type:  provider.EventMessageStart,
-			Model: r.model,
+			Type:       provider.EventMessageStart,
+			Model:      r.model,
+			ResponseID: f.ResponseID,
 		})
 	}
 
@@ -214,6 +216,7 @@ func (r *streamReader) handleFrame(f *generateResponse) {
 	for _, p := range c.Content.Parts {
 		switch {
 		case p.FunctionCall != nil:
+			r.calledTool = true
 			idx := r.toolIdx[p.FunctionCall.Name]
 			r.toolIdx[p.FunctionCall.Name] = idx + 1
 			id := synthToolID(p.FunctionCall.Name, idx)

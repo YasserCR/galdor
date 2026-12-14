@@ -52,10 +52,18 @@ type Config struct {
 
 	// UserAgent is appended to the default user-agent string when non-empty.
 	UserAgent string
+
+	// API selects the endpoint: APIChatCompletions (the default) or
+	// APIResponses. Use APIResponses for OpenAI models that need it to
+	// combine function tools with reasoning; keep the default for
+	// OpenAI-compatible servers, which mostly speak Chat Completions only.
+	API API
 }
 
-// Provider is the OpenAI Chat Completions adapter. Safe for concurrent use.
+// Provider is the OpenAI adapter, over Chat Completions or the Responses
+// API. Safe for concurrent use.
 type Provider struct {
+	api          API
 	name         string
 	apiKey       string
 	baseURL      string
@@ -70,7 +78,16 @@ func New(cfg Config) (*Provider, error) {
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, errors.New("openai: APIKey is required")
 	}
+	api := cfg.API
+	switch api {
+	case "":
+		api = APIChatCompletions
+	case APIChatCompletions, APIResponses:
+	default:
+		return nil, fmt.Errorf("openai: unknown API %q", cfg.API)
+	}
 	p := &Provider{
+		api:          api,
 		name:         strings.TrimSpace(cfg.Name),
 		apiKey:       cfg.APIKey,
 		baseURL:      cfg.BaseURL,
@@ -108,8 +125,8 @@ func (p *Provider) Name() string { return p.name }
 //
 // PromptCaching is reported as false because OpenAI's caching is automatic
 // and does not honor schema.CacheControl hints — they are silently ignored.
-// MaxContextTokens varies by model; the reported value matches the long
-// context tier of gpt-4o-class models. Callers that need an exact context
+// MaxContextTokens varies by model; the reported value is a conservative
+// floor across current models. Callers that need an exact context
 // window should consult the model card directly.
 func (p *Provider) Capabilities() provider.Capabilities {
 	return provider.Capabilities{
@@ -123,11 +140,10 @@ func (p *Provider) Capabilities() provider.Capabilities {
 	}
 }
 
-// newRequest builds an authenticated HTTP request with the standard headers.
-// body may be nil for GETs.
-func (p *Provider) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+// newRequest builds an authenticated POST request with the standard headers.
+func (p *Provider) newRequest(ctx context.Context, path string, body io.Reader) (*http.Request, error) {
 	url := p.baseURL + path
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
 		return nil, err
 	}

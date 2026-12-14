@@ -71,7 +71,7 @@ The judge is prompted to reply with exactly `ALLOW` or `BLOCK`. Parsing is negat
 
 The judge sees the whole message, not just its text: the content parts are forwarded verbatim (a vision-capable judge model can vet image parts too), and any tool calls are rendered into the prompt so content smuggled into tool arguments is vetted alongside the prose. A message with nothing to judge — no content parts, no tool calls — passes without a model call.
 
-If the judge's provider call fails, the run still stops (the content stays unvetted), but the error matches `guardrail.ErrEvalFailed` instead of `ErrBlocked`: an outage is not a policy verdict, and metrics that count blocks can tell the two apart.
+If the judge's provider call fails, the run still stops (the content stays unvetted), but the error matches `guardrail.ErrEvalFailed` instead of `ErrBlocked`: an outage is not a policy verdict, and metrics that count blocks can tell the two apart. The same goes for a judge that runs out of output tokens before it answers. `MaxTokens` defaults to 2048 and counts the judge's reasoning, which models that think by default spend before the one-word reply.
 
 ## Self-description for observability
 
@@ -114,7 +114,7 @@ Empty (or nil) guard slices are a no-op — the checks are skipped and there is 
 - **Input guards fire once per user message.** Tool-result and assistant turns are not re-vetted as input; in multi-turn use, only the messages appended since the last invocation are checked.
 - **An LLM-judge guard costs a model call per checked message.** In a ReAct tool loop that includes each tool-calling assistant turn. Use `Kind` / `Kinded` so traces make that visible, and prefer a cheap judge model.
 - **Fail-closed parsing.** If the judge returns anything other than a clear `ALLOW` / `BLOCK`, the message is blocked (`ErrJudgeBlocked`).
-- **Provider failures are not blocks.** A judge whose provider errors fails the run with `ErrEvalFailed`, which does **not** match `ErrBlocked` — don't count outages as policy blocks.
+- **Provider failures are not blocks.** A judge whose provider errors, or that runs out of tokens before it answers, fails the run with `ErrEvalFailed`, which does **not** match `ErrBlocked` — don't count outages as policy blocks.
 
 ## See also
 

@@ -300,7 +300,7 @@ type fingerprintEnvelope struct {
 func fingerprint(model string, msgs []schema.Message, tools []schema.ToolDef, choice provider.ToolChoice) (string, error) {
 	raw, err := json.Marshal(fingerprintEnvelope{
 		Model:      model,
-		Messages:   msgs,
+		Messages:   normalizeMessages(msgs),
 		Tools:      tools,
 		ToolChoice: choice,
 	})
@@ -309,6 +309,23 @@ func fingerprint(model string, msgs []schema.Message, tools []schema.ToolDef, ch
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// normalizeMessages makes an empty content list and an absent one hash
+// the same: a recording rebuilt from a trace has no way to tell them
+// apart.
+func normalizeMessages(msgs []schema.Message) []schema.Message {
+	out := make([]schema.Message, len(msgs))
+	for i, m := range msgs {
+		if len(m.Content) == 0 {
+			m.Content = nil
+		}
+		if len(m.ToolCalls) == 0 {
+			m.ToolCalls = nil
+		}
+		out[i] = m
+	}
+	return out
 }
 
 // fingerprintRequest fingerprints an incoming Request using the same

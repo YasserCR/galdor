@@ -55,6 +55,15 @@ func newStore(f *fakeAPI) *Store {
 	return &Store{api: f, bucket: "b", index: "i", dim: 4, distance: types.DistanceMetricCosine}
 }
 
+func TestOpen_RejectsDimOutOfRange(t *testing.T) {
+	t.Parallel()
+	for _, dim := range []int{0, -1, maxDim + 1} {
+		if _, err := Open(context.Background(), Config{Bucket: "b", Dim: dim}); err == nil {
+			t.Errorf("Open(Dim: %d) = nil error, want out-of-range error", dim)
+		}
+	}
+}
+
 func TestValidateIndexName(t *testing.T) {
 	t.Parallel()
 	valid := []string{"galdor-chunks", "galdor-chunks-t1", "abc", "a1.b2-c3", "skills.backend"}

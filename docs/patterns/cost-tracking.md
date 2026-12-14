@@ -92,10 +92,11 @@ type Pricing struct {
     InputPer1K, OutputPer1K float64
 }
 
+// Example rates in USD; check each provider's pricing page.
 prices := map[string]Pricing{
-    "claude-haiku-4-5":  {InputPer1K: 0.0008, OutputPer1K: 0.004},
-    "claude-sonnet-4-5": {InputPer1K: 0.003,  OutputPer1K: 0.015},
-    "gpt-4o-mini":       {InputPer1K: 0.00015, OutputPer1K: 0.0006},
+    "claude-haiku-5-5":  {InputPer1K: 0.0001, OutputPer1K: 0.0005},
+    "claude-sonnet-5-5": {InputPer1K: 0.002,  OutputPer1K: 0.01},
+    "gpt-4.1-mini":      {InputPer1K: 0.0004, OutputPer1K: 0.0016},
 }
 
 func (b *BudgetProvider) Report(model string) Report {

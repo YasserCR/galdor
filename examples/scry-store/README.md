@@ -36,13 +36,13 @@ Output:
 
 ```
 run demo-run-1 — 7 spans
-└── galdor.graph.run  2.3ms  ·
+└── invoke_agent calculator  2.3ms  ·
     ├── galdor.graph.node  20.0µs  ·  (node=model)
-    │   └── galdor.provider.generate  7.0µs  ·  (provider=scripted in=30 out=10)
+    │   └── chat scripted-1  7.0µs  ·  (provider=scripted in=30 out=10)
     ├── galdor.graph.node  1.8ms  ·  (node=tools)
-    │   └── galdor.tool.execute  124.9µs  ·  (tool=math)
+    │   └── execute_tool math  124.9µs  ·  (tool=math)
     └── galdor.graph.node  14.0µs  ·  (node=model)
-        └── galdor.provider.generate  4.1µs  ·  (provider=scripted in=50 out=8)
+        └── chat scripted-1  4.1µs  ·  (provider=scripted in=50 out=8)
 ```
 
 ## What it shows

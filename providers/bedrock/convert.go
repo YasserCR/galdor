@@ -1,6 +1,7 @@
 package bedrock
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -87,35 +88,20 @@ func buildConverseInput(req provider.Request) (*bedrockruntime.ConverseInput, er
 	in.InferenceConfig = buildInferenceConfig(req)
 
 	if rc := req.Reasoning; rc != nil && rc.Enabled {
-		// Bedrock is budget-based (reasoning is a Claude-on-Bedrock
-		// feature): pass reasoning_config via additionalModelRequestFields.
-		// budget_tokens must be >= 1024 and below max_tokens, and reasoning
-		// is incompatible with temperature / top_p tuning.
-		budget := rc.Budget
-		if budget < 1024 {
-			budget = 1024
+		if adaptiveThinking(req.Model) {
+			applyAdaptiveThinking(in, rc)
+		} else {
+			applyBudgetThinking(in, rc)
 		}
-		if in.InferenceConfig == nil {
-			in.InferenceConfig = &brtypes.InferenceConfiguration{}
-		}
-		maxT := budget + 1024
-		if in.InferenceConfig.MaxTokens != nil && int(*in.InferenceConfig.MaxTokens) > budget {
-			maxT = int(*in.InferenceConfig.MaxTokens)
-		}
-		mt := clampInt32(maxT)
-		in.InferenceConfig.MaxTokens = &mt
-		in.InferenceConfig.Temperature = nil
-		in.InferenceConfig.TopP = nil
-		in.AdditionalModelRequestFields = bedrockdoc.NewLazyDocument(map[string]any{
-			"reasoning_config": map[string]any{
-				"type":          "enabled",
-				"budget_tokens": budget,
-			},
-		})
 	}
 
 	if len(req.Tools) > 0 {
-		tc, err := buildToolConfig(req.Tools, req.ToolChoice)
+		choice := req.ToolChoice
+		if choice == provider.ToolChoiceRequired && forcedToolChoiceUnsupported(req.Model) {
+			// These models answer a forced tool choice with a 400.
+			choice = provider.ToolChoiceAuto
+		}
+		tc, err := buildToolConfig(req.Tools, choice)
 		if err != nil {
 			return nil, err
 		}
@@ -131,6 +117,52 @@ func buildConverseInput(req provider.Request) (*bedrockruntime.ConverseInput, er
 	}
 
 	return in, nil
+}
+
+// applyBudgetThinking sends reasoning as reasoning_config with a thinking
+// budget, the control for Claude models before 4.6 and the default for IDs
+// the adapter can't read. budget_tokens must be at least 1024 and below
+// max_tokens, and reasoning is incompatible with temperature / top_p.
+func applyBudgetThinking(in *bedrockruntime.ConverseInput, rc *provider.ReasoningConfig) {
+	budget := rc.Budget
+	if budget < 1024 {
+		budget = 1024
+	}
+	if in.InferenceConfig == nil {
+		in.InferenceConfig = &brtypes.InferenceConfiguration{}
+	}
+	maxT := budget + 1024
+	if in.InferenceConfig.MaxTokens != nil && int(*in.InferenceConfig.MaxTokens) > budget {
+		maxT = int(*in.InferenceConfig.MaxTokens)
+	}
+	mt := clampInt32(maxT)
+	in.InferenceConfig.MaxTokens = &mt
+	in.InferenceConfig.Temperature = nil
+	in.InferenceConfig.TopP = nil
+	in.AdditionalModelRequestFields = bedrockdoc.NewLazyDocument(map[string]any{
+		"reasoning_config": map[string]any{
+			"type":          "enabled",
+			"budget_tokens": budget,
+		},
+	})
+}
+
+// applyAdaptiveThinking sends reasoning as adaptive thinking, the control
+// for Claude 4.6 and later, which reject a thinking budget. The effort
+// level goes in output_config; the reasoning comes back summarized.
+// Budget is ignored, and sampling parameters are dropped.
+func applyAdaptiveThinking(in *bedrockruntime.ConverseInput, rc *provider.ReasoningConfig) {
+	fields := map[string]any{
+		"thinking": map[string]any{"type": "adaptive", "display": "summarized"},
+	}
+	if rc.Effort != "" {
+		fields["output_config"] = map[string]any{"effort": string(rc.Effort)}
+	}
+	if in.InferenceConfig != nil {
+		in.InferenceConfig.Temperature = nil
+		in.InferenceConfig.TopP = nil
+	}
+	in.AdditionalModelRequestFields = bedrockdoc.NewLazyDocument(fields)
 }
 
 // buildConverseStreamInput translates a galdor request into the SDK's
@@ -289,11 +321,29 @@ func partsToBlocks(parts []schema.ContentPart) ([]brtypes.ContentBlock, error) {
 					},
 				},
 			})
+		case schema.ContentTypeRedactedThinking:
+			data, err := base64.StdEncoding.DecodeString(p.Signature)
+			if err != nil || len(data) == 0 {
+				// Not one this adapter produced; it can't be replayed.
+				continue
+			}
+			out = append(out, &brtypes.ContentBlockMemberReasoningContent{
+				Value: &brtypes.ReasoningContentBlockMemberRedactedContent{Value: data},
+			})
 		default:
 			return nil, fmt.Errorf("%w: unsupported content type %q", provider.ErrInvalidRequest, p.Type)
 		}
 	}
 	return out, nil
+}
+
+// redactedPart carries an encrypted reasoning block as a redacted
+// thinking part, its bytes base64-encoded in Signature.
+func redactedPart(data []byte) schema.ContentPart {
+	return schema.ContentPart{
+		Type:      schema.ContentTypeRedactedThinking,
+		Signature: base64.StdEncoding.EncodeToString(data),
+	}
 }
 
 // imageFormatFromMIME maps a MIME type to the Bedrock ImageFormat enum.
@@ -374,13 +424,21 @@ func responseFromConverse(out *bedrockruntime.ConverseOutput, raw []byte) (*prov
 				// Extended-thinking block (returned only when
 				// Request.Reasoning asked for it). Surface the text variant
 				// with its signature; Message.Text() skips this part.
-				if rt, ok := v.Value.(*brtypes.ReasoningContentBlockMemberReasoningText); ok {
-					if text := aws.ToString(rt.Value.Text); text != "" {
+				// A signed block with empty text is kept: the next turn of
+				// a tool loop needs it back.
+				switch rc := v.Value.(type) {
+				case *brtypes.ReasoningContentBlockMemberReasoningText:
+					text, sig := aws.ToString(rc.Value.Text), aws.ToString(rc.Value.Signature)
+					if text != "" || sig != "" {
 						msg.Content = append(msg.Content, schema.ContentPart{
 							Type:      schema.ContentTypeThinking,
 							Text:      text,
-							Signature: aws.ToString(rt.Value.Signature),
+							Signature: sig,
 						})
+					}
+				case *brtypes.ReasoningContentBlockMemberRedactedContent:
+					if len(rc.Value) > 0 {
+						msg.Content = append(msg.Content, redactedPart(rc.Value))
 					}
 				}
 			}

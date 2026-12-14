@@ -3,6 +3,7 @@ package google
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/YasserCR/galdor/pkg/provider"
@@ -143,6 +144,34 @@ func TestBuildRequest_ResponseFormatJSONSchema(t *testing.T) {
 	}
 	if string(w.GenerationConfig.ResponseSchema) != `{"type":"object"}` {
 		t.Errorf("ResponseSchema = %s", w.GenerationConfig.ResponseSchema)
+	}
+}
+
+// TestBuildRequest_SchemasSentAsJSONSchema checks the field names: the
+// OpenAPI-subset fields ("parameters", "responseSchema") reject
+// additionalProperties, which struct-derived schemas carry.
+func TestBuildRequest_SchemasSentAsJSONSchema(t *testing.T) {
+	t.Parallel()
+	sch := json.RawMessage(`{"type":"object","properties":{"a":{"type":"integer"}},"additionalProperties":false}`)
+	w, err := buildRequest(provider.Request{
+		Model:          "gemini-3.8-flash",
+		Messages:       []schema.Message{schema.UserMessage("hi")},
+		Tools:          []schema.ToolDef{{Name: "t", Schema: sch}},
+		ResponseFormat: &provider.ResponseFormat{Type: provider.ResponseFormatJSONSchema, Schema: sch},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(w)
+	for _, want := range []string{`"parametersJsonSchema":{`, `"responseJsonSchema":{`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("request lacks %s: %s", want, raw)
+		}
+	}
+	for _, unwanted := range []string{`"parameters":`, `"responseSchema":`} {
+		if strings.Contains(string(raw), unwanted) {
+			t.Errorf("request has %s: %s", unwanted, raw)
+		}
 	}
 }
 
@@ -368,6 +397,14 @@ func TestBuildGenerationConfig_Reasoning(t *testing.T) {
 	})
 	if cfg.ThinkingConfig.ThinkingBudget == nil || *cfg.ThinkingConfig.ThinkingBudget != 2048 {
 		t.Errorf("ThinkingBudget = %v, want 2048", cfg.ThinkingConfig.ThinkingBudget)
+	}
+
+	// Effort becomes thinkingLevel and wins over a budget.
+	cfg = buildGenerationConfig(provider.Request{
+		Reasoning: &provider.ReasoningConfig{Enabled: true, Budget: 2048, Effort: provider.ReasoningEffortLow},
+	})
+	if cfg.ThinkingConfig.ThinkingLevel != "low" || cfg.ThinkingConfig.ThinkingBudget != nil {
+		t.Errorf("ThinkingConfig = %+v, want level low and no budget", cfg.ThinkingConfig)
 	}
 
 	// Enabled:false is treated as off.

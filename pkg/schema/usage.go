@@ -16,11 +16,28 @@ type Usage struct {
 
 	// CacheReadTokens counts input tokens served from the cache.
 	CacheReadTokens int `json:"cache_read_tokens,omitempty"`
+
+	// ReasoningTokens counts output tokens the model spent reasoning.
+	// They are already a subset of OutputTokens. Reported by providers
+	// that break them out (OpenAI, Google).
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
 }
 
 // Total returns the sum of input and output tokens. Cache tokens are
 // already a subset of input tokens and are not added separately.
 func (u Usage) Total() int { return u.InputTokens + u.OutputTokens }
+
+// Add returns the field-by-field sum of u and o, for totaling the usage
+// of several calls.
+func (u Usage) Add(o Usage) Usage {
+	return Usage{
+		InputTokens:         u.InputTokens + o.InputTokens,
+		OutputTokens:        u.OutputTokens + o.OutputTokens,
+		CacheCreationTokens: u.CacheCreationTokens + o.CacheCreationTokens,
+		CacheReadTokens:     u.CacheReadTokens + o.CacheReadTokens,
+		ReasoningTokens:     u.ReasoningTokens + o.ReasoningTokens,
+	}
+}
 
 // StopReason describes why generation stopped, normalized across providers.
 type StopReason string

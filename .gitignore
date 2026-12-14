@@ -33,6 +33,10 @@ examples/*/provider-interface
 examples/*/scry-store
 examples/*/agent-react
 examples/*/structured-output
+examples/showcase/incident-copilot/incident-copilot
+examples/showcase/diff-review/diff-review
+examples/showcase/trip-planner/planner/planner
+examples/showcase/trip-planner/weather/weather
 
 # Test
 *.test

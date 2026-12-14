@@ -79,7 +79,7 @@ func run() error {
 	// 3. Build the request. provider.Request is the lingua franca;
 	//    each field is documented in pkg/provider/request.go.
 	req := provider.Request{
-		Model: "gemini-2.5-flash",
+		Model: "gemini-3.8-flash",
 		Messages: []schema.Message{
 			schema.SystemMessage("Translate Telegram messages into structured CLI batches. Reply JSON only."),
 			schema.UserMessage("buy 42 widgets and notify finance"),

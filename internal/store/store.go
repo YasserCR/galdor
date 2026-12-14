@@ -23,7 +23,7 @@ type Span struct {
 	SpanID            string // 16-hex span ID
 	TraceID           string // 32-hex trace ID
 	ParentSpanID      string // empty for root spans
-	Name              string // e.g. "galdor.graph.run"
+	Name              string // e.g. "invoke_workflow", "chat claude-haiku-5-5"
 	StartTimeUnixNano int64
 	EndTimeUnixNano   int64
 	StatusCode        string // "unset" | "ok" | "error"

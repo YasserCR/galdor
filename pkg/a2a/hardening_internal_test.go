@@ -7,10 +7,11 @@ import (
 	"testing"
 )
 
-// sendParams builds a tasks/send rpcMessage for a given id.
+// sendParams builds a pre-1.0 tasks/send rpcMessage for a given id; that
+// wire format lets the client name a new task.
 func sendParams(t *testing.T, id, text string) rpcMessage {
 	t.Helper()
-	raw, err := json.Marshal(tasksSendParams{ID: id, Message: UserText(text)})
+	raw, err := json.Marshal(legacySendParams{ID: id, Message: toLegacyMessage(UserText(text))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +28,7 @@ func TestTaskStore_BoundedByMaxTasks(t *testing.T) {
 
 	ctx := context.Background()
 	for i := 0; i < 10; i++ {
-		reply := srv.handleTasksSend(ctx, sendParams(t, "task-"+string(rune('a'+i)), "hi"))
+		reply := srv.legacySend(ctx, sendParams(t, "task-"+string(rune('a'+i)), "hi"))
 		if reply.Error != nil {
 			t.Fatalf("send %d errored: %+v", i, reply.Error)
 		}
@@ -43,7 +44,7 @@ func TestTaskStore_BoundedByMaxTasks(t *testing.T) {
 // A client-supplied task ID past the length cap is rejected.
 func TestTaskStore_RejectsOverlongID(t *testing.T) {
 	srv := NewServer(AgentCard{Name: "t", Version: "1"}, nil)
-	reply := srv.handleTasksSend(context.Background(), sendParams(t, strings.Repeat("z", maxTaskIDLen+1), "hi"))
+	reply := srv.legacySend(context.Background(), sendParams(t, strings.Repeat("z", maxTaskIDLen+1), "hi"))
 	if reply.Error == nil {
 		t.Fatal("expected an error for an over-long task ID (regression of H17)")
 	}

@@ -46,13 +46,12 @@ Both tools must pass with **zero findings** before a commit lands on
 
 ### Toolchain pin
 
-Every `go.mod` requires `go 1.25.10` as the floor and pins the
-`toolchain` to `go1.25.10`. This is deliberate: Go 1.25.0 through
-1.25.9 carry 21 stdlib CVEs that affect our code paths (HTML
-template escape bugs, x509 quadratic complexity, HTTP/2 frame
-loop, TLS handshake info leak, etc.). Bumping the `go` directive
-itself — not just the toolchain — is what convinces `govulncheck`
-the stdlib is patched.
+Every `go.mod` requires `go 1.26.12` as the floor. Go 1.25 no longer
+receives security fixes, and Go 1.26.0 through 1.26.11 carry stdlib
+CVEs that affect our code paths (`net/http`, `crypto/x509`). Bumping the
+`go` directive itself — not just the toolchain — is what convinces
+`govulncheck` the stdlib is patched. CI tests on the floor and on the
+latest Go release.
 
 ---
 
@@ -64,7 +63,7 @@ Gxxx -- reason` comment and listed here for review:
 
 | File | gosec rule | What & why |
 |---|---|---|
-| `pkg/observability/attrs.go` | G101 (hardcoded credential) | The strings `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` are OpenTelemetry semantic-convention attribute *names* containing the substring "tokens" — not actual credentials. |
+| `pkg/observability/attrs.go` | G101 (hardcoded credential) | The `gen_ai.usage.*`, `gen_ai.request.max_tokens` and `gen_ai.token.modality` strings are OpenTelemetry semantic-convention attribute *names* containing the substring "tokens" — not actual credentials. |
 | `pkg/memory/embed.go` | G115 (int → uint32 overflow) | `uint32(dim)` for the hash-bucket modulus. `dim` is the embedding dimensionality, returned by `Dimensions()` which always returns a positive int (256+). The conversion has no runtime overflow path. |
 | `pkg/provider/retry.go` | G404 (weak randomness) | `rand.Float64()` is used for *jitter* on exponential backoff — to avoid thundering-herd retries across a fleet. Jitter is not a security primitive; `crypto/rand` would be overkill. |
 | `pkg/eval/loader.go` | G304 (file inclusion via variable), G306 (write permissions) | The dataset path is operator-supplied input. Eval datasets are public regression fixtures by definition; `0644` is correct for repo-committed test data. |
@@ -143,7 +142,7 @@ every user-facing run.
   SQLite stack). Easy to audit.
 - Per-provider Go modules so users only pull what they use.
 - `govulncheck` runs on every push to `main` against every module.
-- Toolchain pinned to a CVE-patched Go release (`go 1.25.10`+).
+- Toolchain pinned to a CVE-patched Go release (`go 1.26.12`+).
 - Apache 2.0 license; no Contributor License Agreement; copyright
   stays with the contributor (DCO sign-off).
 **Operator responsibility**: review the dependency tree of each

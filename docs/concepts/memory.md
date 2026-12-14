@@ -123,7 +123,7 @@ hits, _ := hybrid.Retrieve(ctx, memory.Query{Text: "recurring revenue"})
 
 Each source gets the same `Query`; the dense `Retriever` embeds the text internally, the lexical one ignores the embedding. See [`examples/okf-rag`](../../examples/okf-rag/).
 
-For a git-versioned markdown corpus — a BM25 `Store` with a link graph, progressive-disclosure browsing and agent tools on top — see the [OKF](okf.md) backend, which composes into a hybrid exactly like any other source.
+For a git-versioned markdown corpus — a BM25 `Store` with trust tiers, lifecycle filters, a link graph, progressive-disclosure browsing and agent tools on top — see the [OKF](okf.md) backend, which composes into a hybrid exactly like any other source.
 
 ## Chunkers
 
@@ -173,7 +173,7 @@ OpenAI's embedder also covers Mistral / MiniMax / Together / Groq / Azure / vLLM
 | `pgvector.Store` | `memory/pgvector` | cosine via `vector(N)` column | Postgres stacks |
 | `qdrant.Store` | `memory/qdrant` | cosine over HTTP | dedicated vector DB |
 | `s3vectors.Store` | `memory/s3vectors` | cosine via Amazon S3 Vectors | serverless AWS vector storage |
-| `okf.Store` | `memory/okf` | FTS5 BM25 over an OKF bundle | knowledge in git (markdown + frontmatter) |
+| `okf.Store` | `memory/okf` | BM25 over an OKF bundle | knowledge in git (markdown + frontmatter) |
 
 ```go
 sql, _ := sqlite.Open("./corpus.db")

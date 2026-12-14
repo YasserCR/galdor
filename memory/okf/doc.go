@@ -1,91 +1,59 @@
-// Package okf provides a memory.Store over Open Knowledge Format (OKF)
-// bundles: knowledge represented as Markdown files with YAML frontmatter,
-// organized in a git-versioned directory tree. One .md file is one
-// concept; markdown links between concepts form a directed graph; the only
-// frontmatter field the spec requires is `type`.
+// Package okf reads, searches, writes and validates Open Knowledge Format
+// (OKF) v0.3 bundles: knowledge kept as Markdown files with YAML
+// frontmatter in a git-versioned directory tree. A concept is a .md file
+// whose frontmatter has a type; links and path fields between concepts form
+// a directed graph.
 //
-// # What this backend does
+// # Reading
 //
-// Load reads a bundle into memory.Documents (one per non-reserved .md
-// file). ChunkConcepts turns them into retrieval chunks concept-first: one
-// chunk per concept, split by top-level headings only when the body is
-// large, with each chunk's indexed text prefixed by the concept's title,
-// description and tags. Store indexes those chunks for BM25 retrieval using
-// galdor's native lexical index (memory/bm25) and layers OKF-aware concerns
-// on top: tag-membership filtering (via the reserved FilterTag key) without
-// changing the core memory.Query contract, and a ReAct-callable search
-// tool (NewSearchTool).
+// LoadBundle reads a bundle into a *Bundle. Its concepts, in All, are
+// typed: every frontmatter key the specification defines has a field
+// (provenance in Sources, trust in Generated and Verified, lifecycle in
+// Status, SupersededBy and StaleAfter, and the Attested Computation
+// contract), and keys it does not define are kept in Extensions at every
+// level. Values of
+// an unexpected shape never fail a load: blank values are absent, one item
+// is a list of one, a scalar tag is one tag, and incomplete family entries
+// are dropped with a warning. Markdown files that are not concepts are
+// listed in Skipped, other files in Assets.
 //
-// Open is the one-liner (Load + ChunkConcepts + NewStore); use the pieces
-// directly when you also want the documents — for example to build a
-// second, vector-backed source and fuse the two under a
-// memory.HybridRetriever for hybrid search (see examples/okf-rag).
+// Concept.Trust computes the trust tier from current verification events
+// only, Concept.Stale applies stale_after (an unparseable value is never
+// fresh), and Concept.Current tells draft and stable concepts from
+// deprecated ones. Bundle.Citations joins footnotes to sources,
+// Bundle.Computation locates an Attested Computation's code, and
+// Bundle.Attestable checks that a value from it may be attested.
 //
-// # The whole bundle
+// Links resolve from the file's directory, or from the bundle root when
+// they start with "/"; values outside the root are external and never read.
+// Bundles that declare okf_version 0.2 or earlier, or none, also resolve
+// bare path fields from the root, and every bundle falls back to the v0.1
+// timestamp key and # Citations list when the newer field is absent.
 //
-// Load reads only the concepts. LoadBundle reads everything else the spec
-// layers on top and returns a *Bundle:
+// # Retrieval
 //
-//   - index.md progressive disclosure (§6): Bundle.Indexes holds each
-//     directory's parsed index, and IndexFor / SynthesizeIndex serve one
-//     (real or generated on the fly, in §6's entry format) for any
-//     directory.
-//   - log.md change history (§7): Bundle.Logs holds each directory's parsed
-//     changelog — date-grouped entries under ISO-8601 `##` headings, with
-//     the conventional bold kind marker (**Update**, **Creation**, ...)
-//     extracted per entry.
-//   - Citations (§8): Bundle.Citations / ParseCitations return the
-//     numbered `[n] [text](url)` entries of a concept's # Citations
-//     section, structured.
-//   - okf_version (§11): Bundle.Version, read from the root index.md (the
-//     only index.md where frontmatter is permitted).
-//   - Producer-defined frontmatter keys (§4.1 Extensions) are preserved
-//     under MetaExtraPrefix ("fm.") and written back by Marshal, so
-//     round-tripping keeps unknown keys as the spec asks of consumers.
-//   - The link graph (§5.3): Bundle.Outlinks / Inlinks / Neighborhood walk
-//     the directed graph the concepts' cross-links form, and GraphExpander
-//     wraps a Store to append a hit's neighbors to retrieval results.
-//   - The directory hierarchy (§3): Bundle.Children / Dirs / Parent expose
-//     the tree an id like "tables/orders" encodes.
+// Load returns the concepts as memory.Documents with their frontmatter
+// summarized under the Meta* keys. ChunkConcepts turns them into retrieval
+// chunks concept-first, and Store indexes the chunks for BM25 retrieval with
+// galdor's code-aware tokenizer. Store applies OKF filters the core
+// memory.Query contract cannot express (tags, generation time, current
+// status, minimum trust tier, freshness) through reserved Filter keys.
+// Open is Load + ChunkConcepts + NewStore. Compose a Store with a dense
+// source under memory.HybridRetriever for hybrid search.
 //
 // Two ReAct-callable tools sit on top: NewSearchTool finds concepts by text
-// (with type / tag / timestamp / section filters), and NewBrowseTool walks
-// the directory tree — search versus browse. Everything a Bundle surfaces
-// beyond the concepts is optional per §9: a broken link, a missing
-// okf_version or a log.md that fails to parse is a Warning, never an error.
+// and reports each hit's status, trust tier and replacement, and
+// NewBrowseTool walks the directory tree and its index.md files.
+// GraphExpander appends a hit's graph neighbors to retrieval results.
 //
 // # Writing and validating
 //
-// The package writes OKF as well as reads it. Marshal renders a concept
-// back to markdown + frontmatter, and WriteBundle writes a whole Bundle
-// (concepts plus index.md / log.md) to disk — the inverse of LoadBundle for
-// the standard fields. Bundle.Validate is the strict counterpart to the
-// permissive loader: where LoadBundle never rejects, Validate reports every
-// authoring problem (missing type, missing recommended fields, malformed
-// timestamps, broken links, an unknown okf_version) as errors and warnings,
-// for a producer or CI to gate on with HasErrors.
-//
-// # Stability and versioning
-//
-// This backend is a lexical (BM25) Store. Hybrid retrieval (BM25 fused
-// with a dense ranking via Reciprocal Rank Fusion) is provided generically
-// by memory.HybridRetriever in the core, not here.
-//
-// The OKF format itself is versioned independently of this module: a
-// bundle declares its spec revision via `okf_version` in index.md, and this
-// reader is deliberately permissive (only `type` is required; unknown
-// fields, unknown types and broken links are tolerated, not rejected). A
-// change to the OKF spec is therefore a text migration, not a breaking
-// change to this module's Go API.
-//
-// # Tokenization
-//
-// The BM25 backend uses memory/bm25's code-aware tokenizer, which keeps a
-// compound identifier AND emits its parts: `customer_id` is indexed as
-// `customer_id`, `customer` and `id` (likewise `customerId`). A query for
-// the whole identifier, or for any part, therefore matches — and the
-// concept carrying the literal identifier outranks one that merely mentions
-// the parts. This matches OKF's reference tokenizer, which also keeps the
-// compound; galdor owns the tokenizer rather than inheriting an external
-// engine's split-only default.
+// MarshalConcept renders a concept as Markdown. For a concept read from a file it
+// rewrites only the frontmatter keys whose values changed and leaves every
+// other line as written; an untouched concept comes back byte for byte.
+// WriteBundle writes a whole Bundle, keeping the bundle-root index.md
+// frontmatter. Bundle.Validate is the strict counterpart of the permissive
+// loader: it reports conformance errors, warnings and info findings with
+// the codes of the reference validator, for a producer or CI to gate on
+// with HasErrors.
 package okf

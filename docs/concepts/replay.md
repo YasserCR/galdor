@@ -68,7 +68,7 @@ p = observability.InstrumentProvider(p, tracer,
     observability.WithCaptureContent(true))
 ```
 
-Without `WithCaptureContent(true)`, the spans don't carry `gen_ai.prompt` and `gen_ai.completion`, and `LoadFromStore` returns `ErrNoContent`-wrapped errors. The CLI surfaces this with a remediation hint:
+Without `WithCaptureContent(true)`, the spans don't carry `gen_ai.input.messages` and `gen_ai.output.messages`, and `LoadFromStore` returns `ErrNoContent`-wrapped errors. When the model reasons across tool calls, add `WithCaptureReasoning(true)` as well: the reasoning goes back to the model on the next turn, so it is part of the recorded prompt. The CLI surfaces this with a remediation hint:
 
 ```
 $ galdor scry replay <run-id>
@@ -134,7 +134,7 @@ Order-insensitive lookup by fingerprint. The fingerprint map is built once at co
 - Fixture files are versioned (`Recording.Version`). `LoadFromFile` rejects any version other than `CurrentFixtureVersion` so old fixtures fail loudly instead of decoding into a misshapen struct.
 - `ErrPromptMismatch` is wrapped (`fmt.Errorf("%w: call %d expected ... got ...", ErrPromptMismatch, ...)`); use `errors.Is` to detect it.
 - "Content was not captured" applies only to runs recorded *without* `WithCaptureContent(true)`. Fix the recording side, not the replay side.
-- `LoadFromStore` filters to `observability.SpanProviderGenerate` spans only; `galdor.provider.stream` spans aren't replayable today.
+- `LoadFromStore` reads every model-call span, `Generate` and `Stream` alike, including runs recorded by earlier galdor versions.
 - `provider.Stream` returns `provider.ErrUnsupported` on a replay provider. If your agent uses streaming in production, switch to non-streaming for the replay (or wrap a streaming consumer to fold to a single `Generate`).
 - Fingerprints depend on `schema.Message` JSON. Field changes in `pkg/schema` are rare, but any of them invalidate existing fixtures — re-record after upgrading across one.
 

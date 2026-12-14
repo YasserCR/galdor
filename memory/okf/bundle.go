@@ -13,302 +13,447 @@ import (
 	"github.com/YasserCR/galdor/pkg/memory"
 )
 
-// Metadata keys populated on every Document/Chunk loaded from a bundle.
-// They mirror the OKF frontmatter fields (plus the derived concept id and
-// resolved outlinks). Values are strings; list-valued fields (tags,
-// outlinks) are comma-joined so they round-trip through the string-keyed
-// memory.Metadata contract.
+// Metadata keys set on every memory.Document and memory.Chunk built from a
+// concept. Values are strings. List values (tags, outlinks) are joined with
+// ListSep; split them with SplitList.
 const (
 	MetaType      = "type"
-	MetaTitle     = "title"
+	MetaTitle     = "title" // title, or the file name when absent
 	MetaDesc      = "description"
-	MetaTags      = "tags"      // comma-joined
-	MetaResource  = "resource"  // resource:// URI
-	MetaTimestamp = "timestamp" // ISO 8601
+	MetaTags      = "tags"     // joined with ListSep
+	MetaResource  = "resource" // as written
 	MetaConceptID = "concept_id"
-	MetaOutlinks  = "outlinks" // comma-joined concept ids
-	// MetaSection labels a chunk carved from a conventional OKF body
-	// section (§4.2, §8): "schema", "examples" or "citations". Only set on
-	// per-section chunks (i.e. when a concept is large enough to split by
-	// heading); filter on it with Query.Filter[MetaSection].
+	MetaOutlinks  = "outlinks" // concept ids (§6.4), joined with ListSep
+	// MetaGeneratedAt is generated.at as written, or the v0.1 timestamp
+	// key when generated has no at.
+	MetaGeneratedAt = "generated_at"
+	MetaGeneratedBy = "generated_by"
+	// MetaStatus is the effective status (§5.4): "stable" when absent,
+	// otherwise the value as written.
+	MetaStatus = "status"
+	// MetaTrust is the trust tier (§5.3): "unverified",
+	// "machine-confirmed" or "human-reviewed".
+	MetaTrust      = "trust"
+	MetaStaleAfter = "stale_after" // as written
+	// MetaSupersededBy is superseded_by resolved to a concept id when it
+	// names a concept in the bundle, otherwise the value as written.
+	MetaSupersededBy = "superseded_by"
+	// MetaSection labels a chunk carved from a conventional body section
+	// (§4.2): "schema", "examples" or "computation", or "citations" for a
+	// v0.1 citation list. Only set on per-section chunks, which exist when
+	// a concept is large enough to split by heading.
 	MetaSection = "section"
-	// MetaExtraPrefix prefixes producer-defined frontmatter keys the spec
-	// doesn't standardize (§4.1 Extensions): a concept with `env: prod`
-	// carries Metadata["fm.env"] = "prod". List values keep the inline
-	// `[a, b]` form. The prefix keeps producer keys from colliding with
-	// this package's own metadata keys, and Marshal writes them back so
-	// round-tripping preserves unknown keys, as §4.1 requires of consumers.
+	// MetaExtraPrefix prefixes top-level extension keys (§4.1) that hold
+	// a scalar value: `x-acme-owner: data-team` becomes
+	// Metadata["fm.x-acme-owner"] = "data-team". The full extension
+	// values, nested ones included, are in Concept.Extensions.
 	MetaExtraPrefix = "fm."
 )
 
-// standardFrontmatterKeys are the §4.1 fields with dedicated metadata keys;
-// everything else in a concept's frontmatter is a producer extension.
-var standardFrontmatterKeys = map[string]bool{
-	MetaType: true, MetaTitle: true, MetaDesc: true,
-	MetaTags: true, MetaResource: true, MetaTimestamp: true,
+// ListSep joins list values in metadata. A tag may contain a comma (§11.2
+// forbids splitting a scalar tag at commas), so lists use a newline.
+const ListSep = "\n"
+
+// SplitList splits a list-valued metadata entry (MetaTags, MetaOutlinks).
+func SplitList(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ListSep)
 }
 
-// chunkCharThreshold: concept bodies longer than this get split by their
+// chunkCharThreshold: concept bodies longer than this are split by their
 // top-level `#` headings so deep sections stay independently retrievable.
-// Matches the OKF reference engine's default.
 const chunkCharThreshold = 1200
 
-var (
-	linkRe     = regexp.MustCompile(`\[[^\]]+\]\(([^)]+)\)`)
-	headingRe  = regexp.MustCompile(`(?m)^#\s+(.+)$`)
-	nonSlugRe  = regexp.MustCompile(`[^a-z0-9]+`)
-	externalRe = regexp.MustCompile(`^(?:https?://|mailto:)`)
-)
+var nonSlugRe = regexp.MustCompile(`[^a-z0-9]+`)
 
-// Load reads an OKF bundle from a directory on disk. It returns the
-// concepts as memory.Documents (one per non-reserved .md file) plus any
-// non-fatal warnings (missing recommended fields, broken links). Only an
-// unreadable bundle root is a hard error.
-//
-// Load reads only the concepts. Use LoadBundle when you also need the
-// spec's navigational material — index.md progressive disclosure, log.md
-// history, the declared okf_version and the link graph.
-func Load(root string) ([]memory.Document, []string, error) {
-	return LoadFS(os.DirFS(root), ".")
-}
-
-// LoadFS is Load over an arbitrary fs.FS, so a bundle can be embedded
-// (go:embed) or served from any filesystem. root is the path within fsys
-// to treat as the bundle root ("." for the FS root).
-func LoadFS(fsys fs.FS, root string) ([]memory.Document, []string, error) {
-	w, err := walkBundle(fsys, root)
-	if err != nil {
-		return nil, nil, err
-	}
-	docs, warnings, _ := buildConcepts(fsys, root, w.concepts)
-	return docs, warnings, nil
-}
-
-// bundleWalk holds the classified markdown paths of a bundle: concept
-// documents versus the reserved index.md / log.md files.
-type bundleWalk struct {
-	concepts []string
-	indexes  []string
-	logs     []string
-}
-
-// walkBundle walks the bundle tree once and classifies every .md file by
-// its role. Concept files feed retrieval; index.md and log.md are reserved
-// (§3.1) and handled separately by LoadBundle.
-func walkBundle(fsys fs.FS, root string) (bundleWalk, error) {
-	var w bundleWalk
-	err := fs.WalkDir(fsys, root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(p, ".md") {
-			return nil
-		}
-		switch path.Base(p) {
-		case "index.md":
-			w.indexes = append(w.indexes, p)
-		case "log.md":
-			w.logs = append(w.logs, p)
-		default:
-			w.concepts = append(w.concepts, p)
-		}
-		return nil
-	})
-	if err != nil {
-		return bundleWalk{}, err
-	}
-	sort.Strings(w.concepts)
-	sort.Strings(w.indexes)
-	sort.Strings(w.logs)
-	return w, nil
-}
-
-// buildConcepts reads and parses the concept files into memory.Documents.
-// It also returns the ids of concepts lacking a frontmatter block (a §9
-// rule-1 conformance fact Validate reports). mdPaths must already be
-// sorted for a deterministic document order.
-func buildConcepts(fsys fs.FS, root string, mdPaths []string) ([]memory.Document, []string, []string) {
-	type raw struct {
-		conceptID string
-		docDir    string
-		fm        map[string]any
-		body      string
-	}
-	var raws []raw
-	idSet := make(map[string]bool)
-	var warnings []string
-	var noFM []string
-
-	for _, p := range mdPaths {
-		data, readErr := fs.ReadFile(fsys, p)
-		if readErr != nil {
-			warnings = append(warnings, p+": "+readErr.Error())
-			continue
-		}
-		rel := relTo(root, p)
-		conceptID := strings.TrimSuffix(rel, ".md")
-		fmText, body, present := splitFrontmatter(string(data))
-		if !present {
-			noFM = append(noFM, conceptID)
-		}
-		fm := parseFrontmatter(fmText)
-		if asString(fm, MetaType) == "" {
-			warnings = append(warnings, conceptID+": missing required frontmatter field: type")
-		}
-		raws = append(raws, raw{conceptID: conceptID, docDir: path.Dir(rel), fm: fm, body: body})
-		idSet[conceptID] = true
-	}
-
-	docs := make([]memory.Document, 0, len(raws))
-	for _, r := range raws {
-		outlinks, broken := resolveLinks(r.body, r.docDir, idSet, r.conceptID)
-		for _, b := range broken {
-			warnings = append(warnings, r.conceptID+": broken link -> "+b)
-		}
-		tags := asList(r.fm, MetaTags)
-		title := asString(r.fm, MetaTitle)
-		if title == "" {
-			title = lastSegment(r.conceptID)
-		}
-		meta := map[string]string{
-			MetaType:      asString(r.fm, MetaType),
-			MetaTitle:     title,
-			MetaDesc:      asString(r.fm, MetaDesc),
-			MetaTags:      strings.Join(tags, ","),
-			MetaResource:  asString(r.fm, MetaResource),
-			MetaTimestamp: asString(r.fm, MetaTimestamp),
-			MetaConceptID: r.conceptID,
-			MetaOutlinks:  strings.Join(outlinks, ","),
-		}
-		// Producer-defined keys (§4.1 Extensions) ride along under the
-		// fm. prefix so round-tripping through Marshal preserves them.
-		for key, val := range r.fm {
-			if standardFrontmatterKeys[key] {
-				continue
-			}
-			meta[MetaExtraPrefix+key] = encodeExtra(val)
-		}
-		docs = append(docs, memory.Document{
-			ID:       r.conceptID,
-			Source:   r.conceptID + ".md",
-			Text:     r.body,
-			Metadata: meta,
-		})
-	}
-	return docs, warnings, noFM
-}
-
-// encodeExtra flattens a frontmatter value (string or list) into the
-// string-keyed metadata contract. Lists keep the YAML inline form so
-// Marshal can write them back verbatim and they reparse as lists.
-func encodeExtra(v any) string {
-	switch t := v.(type) {
-	case []string:
-		return "[" + strings.Join(t, ", ") + "]"
-	case string:
-		return t
-	default:
-		return ""
-	}
-}
-
-// Bundle is a fully-parsed OKF bundle: the concepts plus the navigational
-// and historical material the spec layers on top of them — per-directory
-// index.md progressive disclosure (§6), log.md change history (§7) and the
-// declared okf_version (§11). Load/Open remain the concept-only entry
-// points; LoadBundle is the whole picture, and its methods (in graph.go /
-// nav.go) expose the link graph and directory hierarchy.
+// Bundle is a parsed OKF bundle: its concepts, the reserved index.md and
+// log.md files, and the bundle graph. Load returns only the concepts as
+// retrieval documents; LoadBundle returns the whole Bundle.
 type Bundle struct {
-	// Version is the okf_version declared in the root index.md (§11), or
-	// "" when the bundle declares none. Best-effort, never fatal.
+	// Version is the okf_version declared by the root index.md (§8.1), or
+	// "" when the bundle declares none.
 	Version string
 
-	// Concepts are the retrievable documents, exactly what Load returns.
+	// All holds the bundle's concepts (§3.2), in path order.
+	All []*Concept
+
+	// Concepts holds the memory.Document form of each concept in All, as
+	// LoadBundle read it. WriteBundle writes a document changed or added
+	// here back to its concept's file.
+	//
+	// Deprecated: use All for the typed concepts and Documents for this
+	// form.
 	Concepts []memory.Document
 
 	// Indexes maps a bundle-relative directory ("" = root) to its parsed
-	// index.md. Absent directories have no entry; synthesize one on demand
-	// with SynthesizeIndex.
+	// index.md. Use IndexFor to get a synthesized index for a directory
+	// that has none.
 	Indexes map[string]Index
 
-	// Logs maps a bundle-relative directory ("" = root) to its parsed
-	// log.md change history.
+	// Logs maps a bundle-relative directory ("" = root) to its log.md.
 	Logs map[string]Log
 
-	// Warnings collects every non-fatal issue found while loading:
-	// missing types, broken links, missing okf_version, unreadable files.
+	// Assets are the bundle-relative paths of non-Markdown files (§3.2).
+	Assets []string
+
+	// Skipped are the .md files that are not concepts: no frontmatter, no
+	// type, or a frontmatter block that does not parse.
+	Skipped []string
+
+	// Warnings collects every non-fatal issue found while loading.
 	Warnings []string
 
-	// Link graph, derived on first use from the concepts' resolved
-	// outlinks (see graph.go). outAdj is forward edges, inAdj reverse.
+	// files are all Markdown files read, for Validate.
+	files []*mdFile
+	ix    bundleIndex
+	// computations holds each Attested Computation's computation (§10.3).
+	computations map[string]ComputationSource
+
 	graphOnce sync.Once
 	outAdj    map[string][]string
 	inAdj     map[string][]string
 
-	// Concept lookup by id, derived on first use (see nav.go).
 	conceptOnce sync.Once
-	conceptByID map[string]memory.Document
-
-	// noFrontmatter lists concepts lacking a frontmatter block — a §9
-	// rule-1 conformance violation that Validate reports as an error.
-	noFrontmatter []string
+	conceptByID map[string]*Concept
 }
 
-// LoadBundle reads a complete OKF bundle from a directory on disk:
-// concepts, index.md / log.md reserved files, and the declared spec
-// version. Only an unreadable bundle root is a hard error; everything else
-// is surfaced through Bundle.Warnings (permissive consumption, §9).
+// mdFile is one Markdown file of the bundle.
+type mdFile struct {
+	path    string // bundle-relative, with .md
+	fm      frontmatter
+	concept *Concept  // set when the file is a concept
+	decode  []Problem // shape problems found while decoding the concept
+	readErr error
+}
+
+// Load reads an OKF bundle from a directory and returns its concepts as
+// memory.Documents, plus non-fatal warnings. Only an unreadable bundle root
+// is an error. Symbolic links that leave the bundle root are not followed.
+func Load(root string) ([]memory.Document, []string, error) {
+	b, err := LoadBundle(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	return b.Documents(), b.Warnings, nil
+}
+
+// LoadFS is Load over an fs.FS, so a bundle can be embedded (go:embed) or
+// served from any filesystem. root is the path within fsys to treat as the
+// bundle root ("." for the FS root).
+func LoadFS(fsys fs.FS, root string) ([]memory.Document, []string, error) {
+	b, err := LoadBundleFS(fsys, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	return b.Documents(), b.Warnings, nil
+}
+
+// LoadBundle reads a complete OKF bundle from a directory. Only an
+// unreadable bundle root is an error; everything else is reported through
+// Bundle.Warnings, because consumers never reject a bundle (§11.2).
+// Symbolic links that leave the bundle root are not followed (§3.2).
 func LoadBundle(root string) (*Bundle, error) {
-	return LoadBundleFS(os.DirFS(root), ".")
-}
-
-// LoadBundleFS is LoadBundle over an arbitrary fs.FS (embedded bundles,
-// etc.). root is the path within fsys to treat as the bundle root.
-func LoadBundleFS(fsys fs.FS, root string) (*Bundle, error) {
-	w, err := walkBundle(fsys, root)
+	r, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, err
 	}
-	docs, warnings, noFM := buildConcepts(fsys, root, w.concepts)
+	defer func() { _ = r.Close() }()
+	return LoadBundleFS(r.FS(), ".")
+}
+
+// LoadBundleFS is LoadBundle over an fs.FS. root is the path within fsys to
+// treat as the bundle root.
+func LoadBundleFS(fsys fs.FS, root string) (*Bundle, error) {
 	b := &Bundle{
-		Concepts:      docs,
-		Indexes:       make(map[string]Index, len(w.indexes)),
-		Logs:          make(map[string]Log, len(w.logs)),
-		noFrontmatter: noFM,
+		Indexes:      make(map[string]Index),
+		Logs:         make(map[string]Log),
+		computations: make(map[string]ComputationSource),
+		ix:           bundleIndex{files: make(map[string]bool), dirs: make(map[string]bool)},
 	}
-	for _, p := range w.indexes {
-		idx, warns := parseIndexFile(fsys, root, p)
-		b.Indexes[idx.Dir] = idx
-		warnings = append(warnings, warns...)
-	}
-	for _, p := range w.logs {
-		lg, warns := parseLogFile(fsys, root, p)
-		b.Logs[lg.Dir] = lg
-		warnings = append(warnings, warns...)
-	}
-	// okf_version lives in the root index.md (§11); its absence or an
-	// unfamiliar major is a best-effort miss, not an error.
-	if rootIdx, ok := b.Indexes[""]; ok {
-		b.Version = rootIdx.Version
-		switch {
-		case rootIdx.Version == "":
-			warnings = append(warnings, "index.md: missing okf_version")
-		case majorOf(rootIdx.Version) != supportedMajor:
-			warnings = append(warnings, "index.md: okf_version "+rootIdx.Version+
-				" has an unsupported major (this module targets "+supportedMajor+".x)")
+	var mdPaths []string
+	err := fs.WalkDir(fsys, root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if p == root {
+				return err
+			}
+			b.Warnings = append(b.Warnings, relTo(root, p)+": "+err.Error())
+			return nil
 		}
-	} else {
-		warnings = append(warnings, "no root index.md: okf_version unknown")
+		rel := relTo(root, p)
+		if p != root && strings.HasPrefix(d.Name(), ".") {
+			// Dot-paths are not part of the bundle (§3.2).
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if rel != "" {
+				b.ix.dirs[rel] = true
+			}
+			return nil
+		}
+		b.ix.files[rel] = true
+		if strings.HasSuffix(rel, ".md") {
+			mdPaths = append(mdPaths, rel)
+		} else {
+			b.Assets = append(b.Assets, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	b.Warnings = warnings
+	sort.Strings(mdPaths)
+	sort.Strings(b.Assets)
+
+	read := func(rel string) (string, error) {
+		data, err := fs.ReadFile(fsys, path.Join(root, rel))
+		return string(data), err
+	}
+
+	// The root index comes first: its okf_version decides whether the v0.2
+	// compatibility rules apply (§12.1).
+	if b.ix.files["index.md"] {
+		text, err := read("index.md")
+		if err != nil {
+			b.Warnings = append(b.Warnings, "index.md: "+err.Error())
+		} else {
+			b.Indexes[""] = parseIndex("", text)
+			b.Version = b.Indexes[""].Version
+		}
+	}
+	b.ix.rootFallback = rootFallbackFor(b.Version)
+	b.Warnings = append(b.Warnings, versionWarnings(b.Version, b.ix.files["index.md"])...)
+
+	for _, rel := range mdPaths {
+		switch path.Base(rel) {
+		case "index.md":
+			if rel == "index.md" {
+				continue
+			}
+			text, err := read(rel)
+			if err != nil {
+				b.Warnings = append(b.Warnings, rel+": "+err.Error())
+				continue
+			}
+			idx := parseIndex(dirOfID(strings.TrimSuffix(rel, ".md")), text)
+			b.Indexes[idx.Dir] = idx
+		case "log.md":
+			text, err := read(rel)
+			if err != nil {
+				b.Warnings = append(b.Warnings, rel+": "+err.Error())
+				continue
+			}
+			lg := parseLog(dirOfID(strings.TrimSuffix(rel, ".md")), text)
+			b.Logs[lg.Dir] = lg
+		default:
+			b.readConcept(rel, read)
+		}
+	}
+	b.linkConcepts()
+	b.locateComputations(read)
+	b.Concepts = b.Documents()
 	return b, nil
 }
 
-// ChunkConcepts turns loaded documents into retrieval chunks, concept-first:
-// one chunk per concept, unless the body is large, in which case it is split
-// by top-level `#` headings. Every chunk's indexed Text is prefixed with the
-// concept's title, description and tags so a lexical (BM25) index matches on
-// those fields even though the store only indexes the chunk body.
+// readConcept reads one non-reserved Markdown file and, when it is a
+// concept (§3.2), decodes it.
+func (b *Bundle) readConcept(rel string, read func(string) (string, error)) {
+	f := &mdFile{path: rel}
+	b.files = append(b.files, f)
+	text, err := read(rel)
+	if err != nil {
+		f.readErr = err
+		b.Warnings = append(b.Warnings, rel+": "+err.Error())
+		return
+	}
+	f.fm = parseFrontmatter(text)
+	switch f.fm.state {
+	case fmAbsent:
+		b.skip(rel, "not a concept: the file has no frontmatter")
+		return
+	case fmInvalid:
+		b.skip(rel, "not a concept: frontmatter does not parse as a YAML mapping: "+f.fm.problem)
+		return
+	case fmDuplicate:
+		b.skip(rel, "not a concept: frontmatter repeats the key "+f.fm.dupKey)
+		return
+	}
+	typ := mapGet(f.fm.node, "type")
+	if v, ok := scalar(typ); !ok || !isStr(typ) || strings.TrimSpace(v) == "" {
+		b.skip(rel, "not a concept: the frontmatter has no non-empty type")
+		return
+	}
+	f.concept, f.decode = decodeConcept(strings.TrimSuffix(rel, ".md"), &f.fm)
+	b.All = append(b.All, f.concept)
+	for _, p := range f.decode {
+		b.Warnings = append(b.Warnings, rel+": "+p.Message)
+	}
+}
+
+func (b *Bundle) skip(rel, why string) {
+	b.Skipped = append(b.Skipped, rel)
+	b.Warnings = append(b.Warnings, rel+": "+why)
+}
+
+// linkConcepts resolves every concept's links and path fields into graph
+// edges (§6.4).
+func (b *Bundle) linkConcepts() {
+	isConcept := make(map[string]bool, len(b.All))
+	for _, c := range b.All {
+		isConcept[c.ID+".md"] = true
+	}
+	for _, c := range b.All {
+		from := c.ID + ".md"
+		seen := map[string]bool{c.ID: true}
+		add := func(target string) {
+			id := strings.TrimSuffix(target, ".md")
+			if isConcept[target] && !seen[id] {
+				seen[id] = true
+				c.links = append(c.links, id)
+			}
+		}
+		for _, l := range bodyLinks(c.Body) {
+			target, kind := b.ix.resolve(from, l.target, false)
+			switch kind {
+			case resolveFound:
+				add(target)
+			case resolveMissing:
+				b.Warnings = append(b.Warnings, from+": broken link -> "+l.target)
+			}
+		}
+		for _, v := range pathFields(c) {
+			if target, kind := b.ix.resolve(from, v.value, true); kind == resolveFound || kind == resolveFallback {
+				add(target)
+			}
+		}
+		if c.SupersededBy != "" {
+			if target, kind := b.ix.resolve(from, c.SupersededBy, true); (kind == resolveFound || kind == resolveFallback) && isConcept[target] {
+				c.supersededID = strings.TrimSuffix(target, ".md")
+			}
+		}
+	}
+}
+
+// pathField is one path-field value of a concept (§6.2).
+type pathField struct {
+	name, value string
+}
+
+// pathFields lists a concept's path-field values. A sources[].resource
+// holding whitespace is a scope descriptor, not a path (§5.1).
+func pathFields(c *Concept) []pathField {
+	var out []pathField
+	addField := func(name, v string) {
+		if v != "" {
+			out = append(out, pathField{name, v})
+		}
+	}
+	addField("resource", c.Resource)
+	for i, s := range c.Sources {
+		if !strings.ContainsAny(s.Resource, " \t\n") {
+			addField("sources["+itoa(i)+"].resource", s.Resource)
+		}
+	}
+	addField("computation", c.Computation)
+	if c.Executor != nil {
+		addField("executor.resource", c.Executor.Resource)
+	}
+	if c.Attester != nil {
+		addField("attester.resource", c.Attester.Resource)
+	}
+	addField("superseded_by", c.SupersededBy)
+	return out
+}
+
+// versionWarnings reports a missing or unfamiliar okf_version. Consumers
+// still read the bundle best-effort (§12).
+func versionWarnings(version string, haveRoot bool) []string {
+	switch {
+	case !haveRoot:
+		return []string{"no root index.md: okf_version unknown"}
+	case version == "":
+		return []string{"index.md: missing okf_version"}
+	}
+	v, ok := versionTuple(version)
+	if !ok || compareVersion(v, versionTupleMust(SpecVersion)) > 0 {
+		return []string{"index.md: okf_version " + version + " is newer than or unknown to this module (" + SpecVersion + "); reading it best-effort"}
+	}
+	return nil
+}
+
+// SpecVersion is the OKF version this package implements.
+const SpecVersion = "0.3"
+
+func versionTupleMust(s string) []int {
+	v, _ := versionTuple(s)
+	return v
+}
+
+// Documents returns the concepts as memory.Documents for retrieval, in
+// path order.
+func (b *Bundle) Documents() []memory.Document {
+	docs := make([]memory.Document, 0, len(b.All))
+	for _, c := range b.All {
+		docs = append(docs, c.Document())
+	}
+	return docs
+}
+
+// Document converts the concept to a memory.Document: the body as text and
+// the frontmatter summarized under the Meta* keys.
+func (c *Concept) Document() memory.Document {
+	meta := map[string]string{
+		MetaType:        c.Type,
+		MetaTitle:       c.DisplayTitle(),
+		MetaDesc:        c.Description,
+		MetaTags:        strings.Join(c.Tags, ListSep),
+		MetaResource:    c.Resource,
+		MetaConceptID:   c.ID,
+		MetaOutlinks:    strings.Join(c.links, ListSep),
+		MetaGeneratedAt: c.GeneratedAt(),
+		MetaStatus:      c.EffectiveStatus(),
+		MetaTrust:       string(c.Trust()),
+		MetaStaleAfter:  c.StaleAfter,
+	}
+	if c.Generated != nil {
+		meta[MetaGeneratedBy] = c.Generated.By
+	}
+	if c.SupersededBy != "" {
+		meta[MetaSupersededBy] = c.SupersededBy
+		if c.supersededID != "" {
+			meta[MetaSupersededBy] = c.supersededID
+		}
+	}
+	for k, v := range c.Extensions {
+		switch t := v.(type) {
+		case string:
+			meta[MetaExtraPrefix+k] = t
+		case bool, int64, float64:
+			meta[MetaExtraPrefix+k] = scalarText(t)
+		}
+	}
+	return memory.Document{
+		ID:       c.ID,
+		Source:   c.ID + ".md",
+		Text:     strings.TrimLeft(c.Body, "\r\n"),
+		Metadata: meta,
+	}
+}
+
+// Links returns the ids of the concepts this concept points to through
+// links and path fields (§6.4). It is set for concepts loaded as part of a
+// bundle.
+func (c *Concept) Links() []string { return append([]string(nil), c.links...) }
+
+// ChunkConcepts turns documents into retrieval chunks, concept-first: one
+// chunk per concept, unless the body is large, in which case it is split by
+// top-level `#` headings. Every chunk's text is prefixed with the concept's
+// title, description, tags and resource so a lexical (BM25) index matches
+// on them even though they live in frontmatter.
 func ChunkConcepts(docs []memory.Document) []memory.Chunk {
 	var chunks []memory.Chunk
 	for _, d := range docs {
@@ -328,8 +473,7 @@ func ChunkConcepts(docs []memory.Document) []memory.Chunk {
 			if strings.TrimSpace(sec.text) == "" {
 				continue
 			}
-			slug := nonSlugRe.ReplaceAllString(strings.ToLower(sec.heading), "-")
-			slug = strings.Trim(slug, "-")
+			slug := strings.Trim(nonSlugRe.ReplaceAllString(strings.ToLower(sec.heading), "-"), "-")
 			if slug == "" {
 				slug = "body"
 			}
@@ -337,10 +481,9 @@ func ChunkConcepts(docs []memory.Document) []memory.Chunk {
 			if sec.heading != "" {
 				crumb = d.ID + " > " + sec.heading
 			}
-			// A conventional section heading (# Schema / # Examples /
-			// # Citations) tags the chunk so callers can filter by section.
-			// Only then do we copy the metadata; ordinary chunks keep
-			// sharing the document's map.
+			// A conventional section heading tags the chunk so callers can
+			// filter by section. Only then is the metadata copied; other
+			// chunks share the document's map.
 			meta := d.Metadata
 			if sc := conventionalSection(sec.heading); sc != "" {
 				meta = cloneMeta(d.Metadata)
@@ -360,29 +503,21 @@ func ChunkConcepts(docs []memory.Document) []memory.Chunk {
 }
 
 func chunkHeader(d memory.Document) string {
-	title := d.Metadata[MetaTitle]
-	desc := d.Metadata[MetaDesc]
-	tags := d.Metadata[MetaTags]
-	h := title + ". " + desc + " tags: " + strings.ReplaceAll(tags, ",", ", ")
-	// Fold the resource URI in too, so a query naming the physical resource
-	// (a warehouse table, a URL) matches the concept even though the URI
-	// lives in frontmatter, not the body.
+	h := d.Metadata[MetaTitle] + ". " + d.Metadata[MetaDesc] +
+		" tags: " + strings.Join(SplitList(d.Metadata[MetaTags]), ", ")
 	if res := d.Metadata[MetaResource]; res != "" {
 		h += " resource: " + res
 	}
 	return h
 }
 
-// conventionalSection maps a top-level heading to its OKF conventional
-// section label (§4.2, §8), or "" when the heading is not one of them.
+// conventionalSection maps a top-level heading to its conventional section
+// label (§4.2), or "" when the heading is not one of them. "citations" is
+// the v0.1 body citation list.
 func conventionalSection(heading string) string {
-	switch strings.ToLower(strings.TrimSpace(heading)) {
-	case "schema":
-		return "schema"
-	case "examples":
-		return "examples"
-	case "citations":
-		return "citations"
+	switch h := strings.ToLower(strings.TrimSpace(heading)); h {
+	case "schema", "examples", "computation", "citations":
+		return h
 	}
 	return ""
 }
@@ -395,83 +530,13 @@ func cloneMeta(m map[string]string) map[string]string {
 	return out
 }
 
-type section struct {
-	heading string
-	text    string
-}
-
-func splitByHeading(body string) []section {
-	locs := headingRe.FindAllStringSubmatchIndex(body, -1)
-	if len(locs) == 0 {
-		return []section{{heading: "", text: body}}
-	}
-	var out []section
-	if locs[0][0] > 0 {
-		if pre := strings.TrimSpace(body[:locs[0][0]]); pre != "" {
-			out = append(out, section{heading: "", text: pre})
-		}
-	}
-	for i, loc := range locs {
-		heading := strings.TrimSpace(body[loc[2]:loc[3]])
-		start := loc[1]
-		end := len(body)
-		if i+1 < len(locs) {
-			end = locs[i+1][0]
-		}
-		out = append(out, section{heading: heading, text: strings.TrimSpace(body[start:end])})
-	}
-	return out
-}
-
-// resolveLinks extracts markdown links from a body and resolves each to a
-// concept id in the bundle. Returns (resolved outlinks, broken targets).
-func resolveLinks(body, docDir string, idSet map[string]bool, self string) (outlinks, broken []string) {
-	seen := make(map[string]bool)
-	for _, m := range linkRe.FindAllStringSubmatch(body, -1) {
-		target := resolveLink(m[1], docDir)
-		if target == "" {
-			continue
-		}
-		if idSet[target] {
-			if target != self && !seen[target] {
-				seen[target] = true
-				outlinks = append(outlinks, target)
-			}
-		} else {
-			broken = append(broken, target)
-		}
-	}
-	return outlinks, broken
-}
-
-// resolveLink resolves a single markdown link target to a concept id, or
-// "" if it is external or escapes the bundle. Supports both bundle-absolute
-// (`/tables/x.md`) and document-relative (`../x.md`) forms.
-func resolveLink(target, docDir string) string {
-	t := target
-	if i := strings.IndexByte(t, '#'); i >= 0 {
-		t = t[:i]
-	}
-	t = strings.TrimSpace(t)
-	if t == "" || externalRe.MatchString(t) {
-		return ""
-	}
-	var abs string
-	if strings.HasPrefix(t, "/") {
-		abs = path.Clean(strings.TrimPrefix(t, "/"))
-	} else {
-		abs = path.Clean(path.Join(docDir, t))
-	}
-	if abs == ".." || strings.HasPrefix(abs, "../") {
-		return ""
-	}
-	return strings.TrimSuffix(abs, ".md")
-}
-
-// relTo returns p relative to root, using forward slashes. When root is
-// "." the path is returned unchanged.
+// relTo returns p relative to root, using forward slashes. The root itself
+// is "".
 func relTo(root, p string) string {
 	if root == "." || root == "" {
+		if p == "." {
+			return ""
+		}
 		return p
 	}
 	rel := strings.TrimPrefix(p, root)

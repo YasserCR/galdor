@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/YasserCR/galdor/pkg/compact"
 	"github.com/YasserCR/galdor/pkg/graph"
 	"github.com/YasserCR/galdor/pkg/guardrail"
 	"github.com/YasserCR/galdor/pkg/provider"
@@ -57,6 +58,62 @@ type State struct {
 	// will be a best-effort value (often empty) in that case. Run
 	// surfaces this as ErrMaxIterations.
 	StoppedAtIterationCap bool
+
+	// Usage totals the tokens the model calls of this run reported,
+	// across invocations when the State is carried over. Tokens spent
+	// by a Compactor are not included.
+	Usage schema.Usage
+
+	// StoppedAtBudget is set when the loop stopped because Usage had
+	// reached Config.TokenBudget. Run surfaces this as ErrTokenBudget.
+	StoppedAtBudget bool
+
+	// Compactions counts how many times Config.Compact shortened
+	// Messages.
+	Compactions int
+
+	// Approvals holds people's decisions on tool calls, keyed by
+	// schema.ToolCall.ID. Fill it in while the run is paused for
+	// approval (see Config.NeedsApproval), then resume.
+	Approvals map[string]Approval
+}
+
+// Approval is a person's decision on one tool call.
+type Approval struct {
+	// Approved lets the call run. A denied call does not run; the model
+	// receives a tool result saying it was denied.
+	Approved bool
+
+	// Reason is passed on to the model with a denial. Optional.
+	Reason string
+}
+
+// PendingToolCalls returns the tool calls of the latest assistant turn
+// that no tool-result message answers yet, or nil when there are none.
+// They are the calls waiting for approval, or for the caller to run
+// them when they are Config.ClientTools.
+func (s State) PendingToolCalls() []schema.ToolCall {
+	for i := len(s.Messages) - 1; i >= 0; i-- {
+		m := s.Messages[i]
+		if m.Role == schema.RoleTool {
+			continue
+		}
+		if m.Role != schema.RoleAssistant || len(m.ToolCalls) == 0 {
+			return nil
+		}
+		answered := map[string]bool{}
+		for _, r := range s.Messages[i+1:] {
+			answered[r.ToolCallID] = true
+		}
+		var out []schema.ToolCall
+		for _, c := range m.ToolCalls {
+			if !answered[c.ID] {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // messagesDigest fingerprints a conversation prefix, so the model node
@@ -76,6 +133,19 @@ func messagesDigest(msgs []schema.Message) string {
 // MaxIterations with tool calls still pending, so an empty result isn't
 // mistaken for a completed (empty) answer.
 var ErrMaxIterations = errors.New("agent: stopped at MaxIterations with tool calls still pending")
+
+// ErrTokenBudget is returned by Run when the loop stopped because the
+// run had used Config.TokenBudget tokens.
+var ErrTokenBudget = errors.New("agent: stopped at TokenBudget")
+
+// ErrClientToolCalls is returned by Run when the loop stopped because
+// the model called one of Config.ClientTools, which the caller must run.
+var ErrClientToolCalls = errors.New("agent: stopped with client tool calls to run")
+
+// ErrApprovalPending is returned when a run resumed past an approval
+// pause without a decision in State.Approvals for every tool call that
+// needs one.
+var ErrApprovalPending = errors.New("agent: tool calls are waiting for approval")
 
 // Config configures the ReAct loop.
 type Config struct {
@@ -109,7 +179,9 @@ type Config struct {
 	// ForceToolUse, when true, sets provider.Request.ToolChoice to
 	// ToolChoiceRequired so the first model turn must invoke a tool.
 	// Useful for "always answer through tools" agents; default is
-	// ToolChoiceAuto when Tools is set, none otherwise.
+	// ToolChoiceAuto when Tools is set, none otherwise. Some models reject
+	// a forced tool choice and get "auto" instead (see the provider's
+	// docs); there the tool call is not guaranteed.
 	ForceToolUse bool
 
 	// InputGuards validate each user message before it first reaches
@@ -123,6 +195,52 @@ type Config struct {
 	// model before it is recorded or returned. They run in order; the
 	// first non-nil error blocks the run. Optional.
 	OutputGuards []guardrail.OutputGuard
+
+	// Compact, when set, may shorten the conversation before each model
+	// call, for example compact.Summarize or compact.Window. The
+	// shortened conversation replaces State.Messages. Optional.
+	Compact compact.Compactor
+
+	// TokenBudget, when > 0, stops the loop before a model call once
+	// State.Usage.Total() has reached it. A single call can overshoot
+	// the budget; it bounds when the loop stops, not what one call
+	// spends. Run returns ErrTokenBudget.
+	TokenBudget int
+
+	// NeedsApproval, when set, picks the tool calls a person must
+	// approve before they run. Calls it returns false for run as usual.
+	//
+	// With Approve set, Approve is asked for each such call and the run
+	// carries on. Without it, the run pauses before running tools and
+	// returns graph.ErrInterrupted. Read the calls with
+	// State.PendingToolCalls, record a decision for each in
+	// State.Approvals, and continue: with a Checkpointer, through
+	// Resume with OverrideState; without one, by invoking again with
+	// the returned State. The pending calls then run without another
+	// model call.
+	NeedsApproval func(schema.ToolCall) bool
+
+	// Approve decides on a tool call that NeedsApproval selected, while
+	// the run waits. Use it when a person can answer right away, as in
+	// a terminal prompt. With NeedsApproval nil, every call is asked
+	// about. Returning an error fails the run.
+	Approve func(ctx context.Context, call schema.ToolCall) (Approval, error)
+
+	// ClientTools are tools the model may call that the caller runs
+	// itself, such as tools that live in a user interface. They are
+	// offered to the model next to Tools. When the model calls one, the
+	// loop runs any of its other calls from Tools and stops; the calls
+	// left are State.PendingToolCalls. Append a tool-result message for
+	// each and invoke again to continue. Names must not repeat a name
+	// in Tools.
+	ClientTools []schema.ToolDef
+
+	// OnStream, when set, makes each model call stream if the provider
+	// supports it, and receives every stream event as it arrives. The
+	// reply is assembled from the events afterwards, so output guards
+	// vet it only after its text has been passed on. With a provider
+	// that does not stream, OnStream is not called.
+	OnStream func(provider.Event)
 }
 
 func (cfg *Config) validate() error {
@@ -142,6 +260,12 @@ func (cfg *Config) validate() error {
 	}
 	if cfg.ForceToolUse && cfg.Tools == nil {
 		return errors.New("agent: Config.ForceToolUse=true requires Config.Tools to be set")
+	}
+	if (cfg.NeedsApproval != nil || cfg.Approve != nil) && cfg.Tools == nil {
+		return errors.New("agent: Config.NeedsApproval and Config.Approve require Config.Tools to be set")
+	}
+	if cfg.TokenBudget < 0 {
+		return fmt.Errorf("agent: Config.TokenBudget must be >= 0 (got %d)", cfg.TokenBudget)
 	}
 	if cfg.MaxIterations < 0 {
 		return fmt.Errorf("agent: Config.MaxIterations must be >= 0 (got %d); use 0 for the default", cfg.MaxIterations)
@@ -177,6 +301,51 @@ func NewReAct(cfg Config) (*graph.Runnable[State], error) {
 		}
 		toolDefs = defs
 	}
+	client := map[string]bool{}
+	for _, d := range cfg.ClientTools {
+		if d.Name == "" {
+			return nil, errors.New("agent: Config.ClientTools has a tool without a name")
+		}
+		if client[d.Name] {
+			return nil, fmt.Errorf("agent: Config.ClientTools names %q twice", d.Name)
+		}
+		if cfg.Tools != nil {
+			if _, dup := cfg.Tools.Get(d.Name); dup {
+				return nil, fmt.Errorf("agent: %q is in both Config.Tools and Config.ClientTools", d.Name)
+			}
+		}
+		client[d.Name] = true
+		toolDefs = append(toolDefs, d)
+	}
+	// serverCalls returns the pending calls the tools node runs.
+	serverCalls := func(s State) []schema.ToolCall {
+		var out []schema.ToolCall
+		for _, c := range s.PendingToolCalls() {
+			if !client[c.Name] {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	streaming := cfg.OnStream != nil && cfg.Provider.Capabilities().Streaming
+
+	needsApproval := cfg.NeedsApproval
+	if needsApproval == nil && cfg.Approve != nil {
+		needsApproval = func(schema.ToolCall) bool { return true }
+	}
+	// awaitingDecision reports whether a pending call needs a decision
+	// that only a paused run can collect.
+	awaitingDecision := func(s State) bool {
+		if needsApproval == nil || cfg.Approve != nil {
+			return false
+		}
+		for _, c := range serverCalls(s) {
+			if _, decided := s.Approvals[c.ID]; !decided && needsApproval(c) {
+				return true
+			}
+		}
+		return false
+	}
 
 	modelNode := func(ctx context.Context, s State) (State, error) {
 		// Vet every user message appended since the InputGuarded
@@ -201,6 +370,35 @@ func NewReAct(cfg Config) (*graph.Runnable[State], error) {
 		}
 		s.InputGuarded = len(s.Messages)
 
+		// A State that ends with tool calls not yet answered (a run
+		// resumed after an approval pause, or waiting on client tools)
+		// does not ask the model again: the router runs the calls or
+		// stops.
+		if len(s.PendingToolCalls()) > 0 {
+			return s, nil
+		}
+		s.StoppedAtBudget = cfg.TokenBudget > 0 && s.Usage.Total() >= cfg.TokenBudget
+		if s.StoppedAtBudget {
+			return s, nil
+		}
+		if cfg.Compact != nil {
+			msgs, err := cfg.Compact.Compact(ctx, s.Messages)
+			if err != nil {
+				return s, fmt.Errorf("agent: compact: %w", err)
+			}
+			if !sameMessages(msgs, s.Messages) {
+				s.Messages = msgs
+				s.Compactions++
+				// The compacted history holds only messages already vetted
+				// (and text the runtime wrote), so it becomes the new
+				// guarded prefix.
+				s.InputGuarded = len(s.Messages)
+				if len(cfg.InputGuards) > 0 {
+					s.InputGuardedDigest = messagesDigest(s.Messages)
+				}
+			}
+		}
+
 		req := provider.Request{
 			Model:         cfg.Model,
 			Messages:      s.Messages,
@@ -217,7 +415,13 @@ func NewReAct(cfg Config) (*graph.Runnable[State], error) {
 			req.ToolChoice = provider.ToolChoiceAuto
 		}
 
-		resp, err := cfg.Provider.Generate(ctx, req)
+		var resp *provider.Response
+		var err error
+		if streaming {
+			resp, err = streamCall(ctx, cfg.Provider, req, cfg.OnStream)
+		} else {
+			resp, err = cfg.Provider.Generate(ctx, req)
+		}
 		if err != nil {
 			return s, fmt.Errorf("agent: model: %w", err)
 		}
@@ -225,10 +429,11 @@ func NewReAct(cfg Config) (*graph.Runnable[State], error) {
 			return s, err
 		}
 		s.Messages = append(s.Messages, resp.Message)
+		s.Usage = s.Usage.Add(resp.Usage)
 		s.Iterations++
 		if len(resp.Message.ToolCalls) == 0 {
 			s.FinalText = resp.Message.Text()
-		} else if s.Iterations >= maxIter {
+		} else if s.Iterations >= maxIter && len(serverCalls(s)) > 0 {
 			// Cap reached with tool calls still pending: the router will
 			// END this cycle without executing the tools. Flag the
 			// truncation and surface any text the model did produce, so
@@ -246,12 +451,61 @@ func NewReAct(cfg Config) (*graph.Runnable[State], error) {
 		if len(s.Messages) == 0 {
 			return s, errors.New("agent: tools node reached with empty Messages")
 		}
-		last := s.Messages[len(s.Messages)-1]
-		if last.Role != schema.RoleAssistant || len(last.ToolCalls) == 0 {
+		calls := serverCalls(s)
+		if len(calls) == 0 {
 			return s, errors.New("agent: tools node reached without pending tool calls")
 		}
-		results := tool.ExecuteCalls(ctx, cfg.Tools, last.ToolCalls)
+		if needsApproval == nil {
+			results := tool.ExecuteCalls(ctx, cfg.Tools, calls)
+			s.Messages = append(s.Messages, tool.AsToolResultMessages(results)...)
+			return s, nil
+		}
+		// Run the approved calls together; answer denied ones in place.
+		results := make([]tool.Result, len(calls))
+		var run []schema.ToolCall
+		var at []int
+		for i, c := range calls {
+			if !needsApproval(c) {
+				run, at = append(run, c), append(at, i)
+				continue
+			}
+			d, decided := s.Approvals[c.ID]
+			if !decided {
+				if cfg.Approve == nil {
+					return s, fmt.Errorf("%w: %s (%s)", ErrApprovalPending, c.Name, c.ID)
+				}
+				var err error
+				if d, err = cfg.Approve(ctx, c); err != nil {
+					return s, fmt.Errorf("agent: approve %s: %w", c.Name, err)
+				}
+				if s.Approvals == nil {
+					s.Approvals = map[string]Approval{}
+				}
+				s.Approvals[c.ID] = d
+			}
+			if d.Approved {
+				run, at = append(run, c), append(at, i)
+				continue
+			}
+			msg := "a person denied this tool call; it did not run"
+			if d.Reason != "" {
+				msg += ": " + d.Reason
+			}
+			results[i] = tool.Result{ID: c.ID, Name: c.Name, Err: errors.New(msg)}
+		}
+		for j, r := range tool.ExecuteCalls(ctx, cfg.Tools, run) {
+			results[at[j]] = r
+		}
 		s.Messages = append(s.Messages, tool.AsToolResultMessages(results)...)
+		return s, nil
+	}
+
+	// approveNode sits behind an interrupt. A run reaches it only after
+	// a Resume, which must have brought a decision for every call.
+	approveNode := func(_ context.Context, s State) (State, error) {
+		if awaitingDecision(s) {
+			return s, ErrApprovalPending
+		}
 		return s, nil
 	}
 
@@ -264,10 +518,13 @@ func NewReAct(cfg Config) (*graph.Runnable[State], error) {
 		if len(s.Messages) == 0 {
 			return graph.END
 		}
-		last := s.Messages[len(s.Messages)-1]
-		if last.Role == schema.RoleAssistant && len(last.ToolCalls) > 0 {
+		if len(serverCalls(s)) > 0 {
+			if awaitingDecision(s) {
+				return "approve"
+			}
 			return "tools"
 		}
+		// No calls, or only client tool calls left for the caller.
 		return graph.END
 	}
 
@@ -280,6 +537,11 @@ func NewReAct(cfg Config) (*graph.Runnable[State], error) {
 	if cfg.Tools != nil {
 		g = g.AddNode("tools", toolsNode).
 			AddEdge("tools", "model")
+		if needsApproval != nil && cfg.Approve == nil {
+			g = g.AddNode("approve", approveNode).
+				AddEdge("approve", "tools").
+				InterruptBefore("approve")
+		}
 	}
 
 	// Each model<->tools cycle is two node hops, plus the terminal
@@ -321,5 +583,43 @@ func Run(ctx context.Context, cfg Config, input string, system ...string) (strin
 	if final.StoppedAtIterationCap {
 		return final.FinalText, ErrMaxIterations
 	}
+	if final.StoppedAtBudget {
+		return final.FinalText, ErrTokenBudget
+	}
+	if len(final.PendingToolCalls()) > 0 {
+		return final.FinalText, ErrClientToolCalls
+	}
 	return final.FinalText, nil
+}
+
+// streamCall runs one model call as a stream, passing each event to
+// onEvent, and assembles the reply.
+func streamCall(ctx context.Context, p provider.Provider, req provider.Request, onEvent func(provider.Event)) (*provider.Response, error) {
+	r, err := p.Stream(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return provider.CollectStream(ctx, teeStream{r, onEvent})
+}
+
+type teeStream struct {
+	provider.StreamReader
+	onEvent func(provider.Event)
+}
+
+func (t teeStream) Recv(ctx context.Context) (provider.Event, error) {
+	ev, err := t.StreamReader.Recv(ctx)
+	if err == nil {
+		t.onEvent(ev)
+	}
+	return ev, err
+}
+
+// sameMessages reports whether a and b hold the same messages, by
+// position and content.
+func sameMessages(a, b []schema.Message) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return messagesDigest(a) == messagesDigest(b)
 }

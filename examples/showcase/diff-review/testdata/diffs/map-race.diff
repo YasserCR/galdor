@@ -1,0 +1,24 @@
+diff --git a/cache/warm.go b/cache/warm.go
+--- a/cache/warm.go
++++ b/cache/warm.go
+@@ -21,3 +21,20 @@
+ 	p, ok := c.prices[id]
+ 	return p, ok
+ }
++
++// Warm loads the prices of ids into the cache, in parallel.
++func (c *Cache) Warm(ctx context.Context, ids []string) {
++	var wg sync.WaitGroup
++	for _, id := range ids {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			p, err := c.source.Price(ctx, id)
++			if err != nil {
++				return
++			}
++			c.prices[id] = p
++		}()
++	}
++	wg.Wait()
++}

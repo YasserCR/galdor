@@ -1,19 +1,28 @@
 # observability
 
-`pkg/observability` is galdor's instrumentation layer. It produces OpenTelemetry spans for every LLM call, tool invocation, and graph node hop, using the GenAI semantic conventions (`gen_ai.*`) where they apply and a small `galdor.*` namespace for framework-specific dimensions (run id, node name, step counter). The package depends only on the OTel API — export is the caller's choice. galdor ships its own `SQLiteExporter` that feeds the embedded dashboard, but spans drop into Datadog / Honeycomb / Grafana / Tempo just as cleanly.
+`pkg/observability` is galdor's instrumentation layer. It produces OpenTelemetry spans for every LLM call, tool invocation, and graph node hop, and optionally the matching metrics, following the [GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai) (v1.45.0): span names, span kinds, `gen_ai.*` attributes and the content format are the ones the conventions define. A small `galdor.*` namespace carries what they don't cover (run id, node name, step counter). The package depends only on the OTel API — export is the caller's choice. galdor ships its own `SQLiteExporter` that feeds the embedded dashboard, but spans drop into Datadog / Honeycomb / Grafana / Tempo just as cleanly.
 
 ## Three entry points
 
 ```go
 func InstrumentProvider(p provider.Provider, tracer trace.Tracer, opts ...InstrumentOption) provider.Provider
-func InstrumentTool(t tool.AnyTool, tracer trace.Tracer) tool.AnyTool
-func InstrumentRegistry(r *tool.Registry, tracer trace.Tracer) (*tool.Registry, error)
-func TraceHooks[S any](tracer trace.Tracer) graph.Hooks[S]
+func InstrumentTool(t tool.AnyTool, tracer trace.Tracer, opts ...InstrumentOption) tool.AnyTool
+func InstrumentRegistry(r *tool.Registry, tracer trace.Tracer, opts ...InstrumentOption) (*tool.Registry, error)
+func TraceHooks[S any](tracer trace.Tracer, opts ...TraceOption) graph.Hooks[S]
+func AsAgent(name, description string) TraceOption
 
 func WithCaptureContent(enabled bool) InstrumentOption
+func WithCaptureReasoning(enabled bool) InstrumentOption
+func WithMeter(m metric.Meter) InstrumentOption
 
 func WithRunID(ctx context.Context, runID string) context.Context
 func RunIDFromContext(ctx context.Context) string
+func WithAgentName(ctx context.Context, name string) context.Context
+
+func DecodeInputMessages(raw string) ([]schema.Message, error)
+func DecodeOutputMessages(raw string) ([]schema.Message, error)
+func DecodeToolDefinitions(raw string) ([]schema.ToolDef, error)
+func OperationOf(name string, attrs map[string]any) string
 ```
 
 `InstrumentProvider` wraps `Generate` and `Stream`. `InstrumentTool` / `InstrumentRegistry` wrap `ExecuteJSON`. `TraceHooks[S]` returns hooks you drop into `graph.RunOptions[S].Hooks` — one root span per run, one child span per node hop. Provider and tool spans nest under the active node span automatically because hooks plumb the span into `ctx`.
@@ -67,38 +76,139 @@ final, err := r.InvokeWith(ctx, state, graph.RunOptions[State]{
 })
 ```
 
-`WithCaptureContent(true)` records the request messages as `gen_ai.prompt` and the response as `gen_ai.completion`, both JSON-encoded. **Off by default** — prompts routinely contain PII, customer data, or proprietary instructions. Turn it on for local debugging, eval runs, or when you intend to drive [replay](replay.md) later.
+`WithCaptureContent(true)` records the request messages as `gen_ai.input.messages`, the response as `gen_ai.output.messages` and the tools offered as `gen_ai.tool.definitions`, in the semantic conventions' JSON format, which trace backends render and [replay](replay.md) reads. Passed to `InstrumentTool` or `InstrumentRegistry`, it records each call's `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. **Off by default** — prompts routinely contain PII, customer data, or proprietary instructions. Turn it on for local debugging, eval runs, or when you intend to drive replay later.
+
+`WithCaptureReasoning(true)` adds the model's reasoning to `gen_ai.output.messages` as `reasoning` parts. On its own, without `WithCaptureContent`, the output message carries only the reasoning. Also off by default.
+
+### The content format
+
+Messages follow the conventions' schema: `{"role", "parts", "name"}`, with `text`, `reasoning`, `tool_call`, `tool_call_response`, `uri` and `blob` parts. System messages stay in `gen_ai.input.messages`, in place, with role `system`. The format allows extra properties, and galdor adds the ones it needs to rebuild a request exactly:
+
+| Property | Where | Holds |
+|---|---|---|
+| `signature` | `reasoning` and `tool_call` parts | the provider's signature, which goes back to the model on the next turn |
+| `cache_control` | message | the message's prompt-caching marker |
+| `arguments_raw` | `tool_call` part | arguments that are not valid JSON, verbatim |
+| `parameters_raw` | tool definition | a schema that is not valid JSON, verbatim |
+| `galdor.redacted_reasoning` | part type | redacted reasoning, its data in `signature` |
+
+A tool result is one `tool_call_response` part: `response` is the text, or the list of parts when the result has more than one. `DecodeInputMessages`, `DecodeOutputMessages` and `DecodeToolDefinitions` turn the recorded JSON back into `schema` values.
+
+### Agents
+
+Pass `AsAgent` to `TraceHooks` when the graph is an LLM-driven agent, such as the one `agent.NewReAct` builds. The run span becomes `invoke_agent {name}`, with `gen_ai.agent.name` and `gen_ai.agent.description`, and every provider and tool span inside the run, along with its metrics, carries `gen_ai.agent.name`:
+
+```go
+r, _ := agent.NewReAct(cfg)
+final, err := r.InvokeWith(ctx, state, graph.RunOptions[agent.State]{
+    Hooks: observability.TraceHooks[agent.State](tracer,
+        observability.AsAgent("support", "answers billing questions")),
+})
+```
+
+Without it, the run span is `invoke_workflow`. `WithAgentName(ctx, name)` stamps the agent name on spans started under `ctx` without a graph.
+
+### Metrics
+
+Pass `WithMeter` to record the semantic conventions' client metrics. Without it, no metrics are recorded.
+
+```go
+mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+meter := mp.Meter("my-agent")
+
+p = observability.InstrumentProvider(p, tracer, observability.WithMeter(meter))
+reg, _ = observability.InstrumentRegistry(reg, tracer, observability.WithMeter(meter))
+```
+
+| Metric | Instrument | Unit |
+|---|---|---|
+| `gen_ai.client.inference.duration` | histogram | `s` |
+| `gen_ai.client.inference.time_to_first_chunk` | histogram (streamed calls) | `s` |
+| `gen_ai.client.inference.operation.input_tokens` | histogram | `{token}` |
+| `gen_ai.client.inference.operation.output_tokens` | histogram | `{token}` |
+| `gen_ai.client.inference.usage.input_tokens` | counter | `{token}` |
+| `gen_ai.client.inference.usage.output_tokens` | counter | `{token}` |
+| `gen_ai.client.inference.usage.cache_read.input_tokens` | counter | `{token}` |
+| `gen_ai.client.inference.usage.cache_write.input_tokens` | counter | `{token}` |
+| `gen_ai.client.inference.usage.reasoning.output_tokens` | counter | `{token}` |
+| `gen_ai.execute_tool.duration` | histogram | `s` |
+
+Inference metrics carry `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.agent.name` inside an agent run and, on failure, `error.type`; the usage counters add `gen_ai.token.modality` (`text`, or `unknown` when the request carries images). Histograms use the bucket boundaries the conventions recommend.
 
 ### Nesting under your own spans
 
 galdor's spans nest under any parent span already in the `context.Context` — standard OTel context propagation, nothing galdor-specific. If your HTTP handler (or job runner) opens a span and passes its ctx into `agent.Run` / `Runnable.Invoke`, every provider, tool and node span galdor emits becomes a child of it, so an agent run appears as a subtree inside your service's existing traces. The reverse also holds: with no ambient span, galdor's spans are roots.
 
-## Attribute conventions
+## Spans and attributes
 
-The keys are constants in `attrs.go`:
+| Span | Name | Kind |
+|---|---|---|
+| Model call (`Generate`, `Stream`) | `chat {gen_ai.request.model}` | CLIENT |
+| Tool call | `execute_tool {gen_ai.tool.name}` | INTERNAL |
+| Graph run | `invoke_workflow`, or `invoke_agent {gen_ai.agent.name}` with `AsAgent` | INTERNAL |
+| Graph node hop | `galdor.graph.node` | INTERNAL |
+
+Node hops are not a GenAI operation, so their span keeps a galdor name and carries no `gen_ai.operation.name`. The keys are constants in `attrs.go`:
 
 ```
-gen_ai.system                  "anthropic", "openai", "google", ...
-gen_ai.request.model           model ID the request asked for
-gen_ai.response.model          model that actually served
-gen_ai.response.finish_reasons stop reason
-gen_ai.usage.input_tokens      int
-gen_ai.usage.output_tokens     int
-gen_ai.tool.name               tool invoked
-gen_ai.tool.input_size_bytes   int
-gen_ai.tool.output_size_bytes  int
-gen_ai.prompt                  JSON []schema.Message (capture-content only)
-gen_ai.completion              JSON schema.Message  (capture-content only)
+Model call spans
+gen_ai.operation.name                  "chat"
+gen_ai.provider.name                   "anthropic", "openai", "gcp.gemini", "aws.bedrock", "groq", ...
+gen_ai.request.model                   model ID the request asked for
+gen_ai.request.max_tokens              int, when set
+gen_ai.request.temperature             float, when set
+gen_ai.request.top_p                   float, when set
+gen_ai.request.stop_sequences          []string, when set
+gen_ai.output.type                     "json" with a response format, "text" otherwise
+gen_ai.response.id                     the provider's response ID, when it sends one
+gen_ai.response.model                  model that actually served
+gen_ai.response.finish_reasons         []string: "stop", "length", "tool_call", "content_filter"
+gen_ai.response.time_to_first_chunk    seconds to the first chunk (Stream only)
+gen_ai.usage.input_tokens              int
+gen_ai.usage.output_tokens             int
+gen_ai.usage.cache_read.input_tokens   int, when reported
+gen_ai.usage.cache_write.input_tokens  int, when reported
+gen_ai.usage.reasoning.output_tokens   int, when reported
+gen_ai.agent.name                      inside an agent run
+error.type                             on failure: "auth", "rate_limited", "invalid_request",
+                                       "context_window_exceeded", "server_error", "timeout",
+                                       "canceled", "_OTHER"
+gen_ai.input.messages                  JSON (capture-content only)
+gen_ai.output.messages                 JSON (capture-content or capture-reasoning)
+gen_ai.tool.definitions                JSON (capture-content only)
 
-galdor.run.id                  user-supplied run ID
-galdor.node.name               graph node name
-galdor.step                    step counter inside the run
-galdor.provider.name           same as gen_ai.system, for filtering
-galdor.provider.streaming      bool, true for Stream() calls
-galdor.state.type              Go type name of the graph state
+Tool spans
+gen_ai.operation.name                  "execute_tool"
+gen_ai.tool.name                       tool invoked
+gen_ai.tool.type                       "function"
+gen_ai.tool.description                the tool's description
+gen_ai.tool.call.id                    the model's call ID, when run through tool.ExecuteCalls
+gen_ai.tool.call.arguments             JSON input (capture-content only)
+gen_ai.tool.call.result                JSON output (capture-content only)
+gen_ai.agent.name                      inside an agent run
+error.type                             on failure
+
+Graph run spans
+gen_ai.operation.name                  "invoke_workflow" or "invoke_agent"
+gen_ai.agent.name                      with AsAgent
+gen_ai.agent.description               with AsAgent, when given
+error.type                             on failure
+
+galdor.*
+galdor.run.id                          user-supplied run ID
+galdor.node.name                       graph node name
+galdor.step                            step counter inside the run
+galdor.state.type                      Go type name of the graph state
+galdor.provider.streaming              bool, true for Stream() calls
+galdor.response.stop_reason            galdor's stop reason ("end_turn", "tool_use", ...)
+galdor.request.tool_choice             the request's tool choice (capture-content only)
+galdor.tool.input_size_bytes           int
+galdor.tool.output_size_bytes          int
 ```
 
-Span names: `galdor.provider.generate`, `galdor.provider.stream`, `galdor.tool.execute`, `galdor.graph.run`, `galdor.graph.node`.
+To pick out spans by kind of work, filter on `gen_ai.operation.name`, not the span name: the name carries the model or tool. `OperationOf(name, attrs)` does that for stored spans, and also recognizes the spans earlier galdor versions recorded (`galdor.provider.generate`, `galdor.provider.stream`, `galdor.tool.execute`, `galdor.graph.run`), so the dashboard, `scry` and replay keep reading older runs.
+
+A tool that runs through `tool.ExecuteCalls` (as the ReAct agent's tools do) can read the model's call ID with `tool.CallIDFromContext(ctx)`.
 
 ## The embedded SQLite store
 
@@ -149,5 +259,5 @@ Templates and CSS are compiled into the binary via `embed.FS`, so the framework 
 ## See also
 
 - [provider](provider.md), [tool](tool.md), [graph](graph.md) — the surfaces being instrumented.
-- [replay](replay.md) — consumes captured prompt/completion spans.
+- [replay](replay.md) — consumes the captured content.
 - [`examples/observability-trace`](../../examples/observability-trace/), [`examples/scry-store`](../../examples/scry-store/).

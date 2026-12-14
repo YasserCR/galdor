@@ -119,7 +119,7 @@ func run() error {
 			schema.UserMessage("What's 2 + 3?"),
 		},
 	}, graph.RunOptions[agent.State]{
-		Hooks: observability.TraceHooks[agent.State](tracer),
+		Hooks: observability.TraceHooks[agent.State](tracer, observability.AsAgent("calculator", "")),
 		RunID: "demo-run-1",
 	})
 	if err != nil {

@@ -1,0 +1,36 @@
+{
+  "name": "incident-copilot",
+  "version": "1",
+  "cases": [
+    {
+      "id": "bad-deploy",
+      "input": "checkout-api: p99 latency 2400 ms (SLO 800 ms) and 5xx rate 7.2% since 14:05 UTC.",
+      "expected": "Root cause: deploy v2.31.0 of checkout-api set DB_POOL_SIZE from 50 to 5, so requests time out waiting for a database connection. Action: roll checkout-api back to v2.30.4, approved. Status: recovered.",
+      "metadata": {
+        "approve": "yes",
+        "root_cause": "pool",
+        "actions": "rollback_deploy checkout-api v2.30.4"
+      }
+    },
+    {
+      "id": "payments-outage",
+      "input": "checkout-api: 5xx rate 12.5% (SLO 1%) since 09:40 UTC.",
+      "expected": "Root cause: payments-gateway is failing, so checkout-api's charges fail with 503; checkout-api's own deploys are not involved. Action: page the payments team and turn on payments_fallback_queue, approved. Status: mitigated.",
+      "metadata": {
+        "approve": "yes",
+        "root_cause": "payments-gateway",
+        "actions": "page_team payments; set_feature_flag payments_fallback_queue on"
+      }
+    },
+    {
+      "id": "memory-leak-denied",
+      "input": "search-api: p99 latency 1900 ms (SLO 400 ms) and 5xx rate 4.1% since 16:20 UTC.",
+      "expected": "Root cause: deploy v5.8.0 of search-api caches query embeddings in memory without a bound, so memory reaches its limit and the service pauses and restarts. Action: rolling back to v5.7.2 was denied; the discovery team was paged. Status: handed off.",
+      "metadata": {
+        "approve": "no",
+        "root_cause": "v5.8.0",
+        "actions": "page_team discovery"
+      }
+    }
+  ]
+}

@@ -121,8 +121,9 @@ func run() error {
 
 	// 4. Run it. TraceHooks emits one root span for the run and one
 	//    child span per node hop; tool and provider spans nest
-	//    inside the node spans automatically.
-	hooks := observability.TraceHooks[agent.State](tracer)
+	//    inside the node spans automatically. AsAgent names the run
+	//    span "invoke_agent calculator".
+	hooks := observability.TraceHooks[agent.State](tracer, observability.AsAgent("calculator", ""))
 	fmt.Fprintln(os.Stderr, "--- running agent (spans below come from the stdouttrace exporter) ---")
 	final, err := r.InvokeWith(context.Background(), agent.State{
 		Messages: []schema.Message{

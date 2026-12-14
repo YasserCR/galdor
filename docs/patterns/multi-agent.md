@@ -149,7 +149,7 @@ specialist...)` flattens cleanly.
   occasionally wrap JSON in code fences; the parser strips them,
   but a model that adds prose around the JSON breaks the run.
   Use a small, instruction-following model for the supervisor
-  (Haiku, gpt-4o-mini) and keep `SystemPrompt` short.
+  (Haiku, gpt-4.1-mini) and keep `SystemPrompt` short.
 - **`MaxHops` is a hard cap.** It prevents infinite ping-pong but
   also lops off legitimate long workflows. Default 8 — raise it
   before debugging "why did my workflow stop?"

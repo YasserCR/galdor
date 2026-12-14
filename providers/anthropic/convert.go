@@ -41,19 +41,32 @@ func buildRequest(req provider.Request, stream bool) (*messageRequest, error) {
 	}
 
 	if rc := req.Reasoning; rc != nil && rc.Enabled {
-		// Anthropic is budget-based. budget_tokens must be >= 1024 and
-		// strictly less than max_tokens; default to the minimum and grow
-		// max_tokens if it can't fit both the reasoning and an answer.
-		budget := rc.Budget
-		if budget < 1024 {
-			budget = 1024
+		if budgetThinkingOnly(req.Model) {
+			// Models before 4.6 take a token budget. budget_tokens must
+			// be >= 1024 and strictly less than max_tokens; default to the
+			// minimum and grow max_tokens if it can't fit both the
+			// reasoning and an answer.
+			budget := rc.Budget
+			if budget < 1024 {
+				budget = 1024
+			}
+			if out.MaxTokens <= budget {
+				out.MaxTokens = budget + maxTokens
+			}
+			out.Thinking = &wireThinking{Type: "enabled", BudgetTokens: budget}
+		} else {
+			// From 4.6 on thinking is adaptive: the model decides how much
+			// to think and Effort sets the depth. A budget is rejected or
+			// deprecated there, so Budget is not sent. Summarized display
+			// returns readable reasoning; the default leaves the thinking
+			// text empty on current models.
+			out.Thinking = &wireThinking{Type: "adaptive", Display: "summarized"}
+			if rc.Effort != "" {
+				out.OutputConfig = &wireOutputConfig{Effort: string(rc.Effort)}
+			}
 		}
-		if out.MaxTokens <= budget {
-			out.MaxTokens = budget + maxTokens
-		}
-		out.Thinking = &wireThinking{Type: "enabled", BudgetTokens: budget}
-		// Extended thinking is incompatible with temperature / top_p
-		// tuning — drop them so the request isn't rejected.
+		// Thinking is incompatible with temperature / top_p tuning —
+		// drop them so the request isn't rejected.
 		out.Temperature = nil
 		out.TopP = nil
 	}
@@ -125,16 +138,31 @@ func buildRequest(req provider.Request, stream bool) (*messageRequest, error) {
 		}
 	}
 
+	noForcedTool := forcedToolChoiceUnsupported(req.Model)
 	if tc := toolChoiceToWire(req.ToolChoice); tc != nil {
+		// Models that reject a forced tool_choice get "auto": the call
+		// is then the model's decision, not a guarantee.
+		if noForcedTool && tc.Type == "any" {
+			tc = &wireToolChoice{Type: "auto"}
+		}
 		out.ToolChoice = tc
 	}
 
-	// Structured output. Anthropic has no json_schema response_format, so a
-	// schema-constrained request is expressed as a single forced tool whose
-	// input_schema is the requested schema. The model "calls" the tool with
-	// the structured result, which Generate unwraps back into the message
-	// text. This overrides any caller-supplied tools/tool_choice.
-	if rf := req.ResponseFormat; rf != nil && rf.Type == provider.ResponseFormatJSONSchema {
+	// Structured output. Models that reject a forced tool_choice take the
+	// schema natively in output_config.format, and the JSON arrives as the
+	// reply text; caller-supplied tools stay available.
+	if rf := req.ResponseFormat; rf != nil && rf.Type == provider.ResponseFormatJSONSchema && noForcedTool {
+		if out.OutputConfig == nil {
+			out.OutputConfig = &wireOutputConfig{}
+		}
+		out.OutputConfig.Format = &wireOutputFormat{Type: "json_schema", Schema: rf.Schema}
+	}
+	// Other models express a schema-constrained request as a single forced
+	// tool whose input_schema is the requested schema. The model "calls"
+	// the tool with the structured result, which Generate unwraps back
+	// into the message text. This overrides any caller-supplied
+	// tools/tool_choice.
+	if rf := req.ResponseFormat; rf != nil && rf.Type == provider.ResponseFormatJSONSchema && !noForcedTool {
 		name := structuredToolName(rf.Name)
 		out.Tools = []wireTool{{
 			Name:        name,
@@ -345,10 +373,13 @@ func responseFromWire(r *messageResponse, raw []byte) *provider.Response {
 				Arguments: b.Input,
 			})
 		case "thinking":
-			// Extended-thinking block (returned only when Request.Reasoning
-			// asked for it). Keep the signature for a future round-trip;
-			// Message.Text() skips this part, so the answer stays clean.
-			if b.Thinking != "" {
+			// Thinking block. Keep the signature for the round-trip the
+			// next turn needs; Message.Text() skips this part, so the
+			// answer stays clean. A signed block is kept even with empty
+			// text: models that omit the thinking text by default (and
+			// think without being asked) return exactly that, and the
+			// block must still be sent back unchanged.
+			if b.Thinking != "" || b.Signature != "" {
 				msg.Content = append(msg.Content, schema.ContentPart{
 					Type:      schema.ContentTypeThinking,
 					Text:      b.Thinking,
@@ -372,6 +403,7 @@ func responseFromWire(r *messageResponse, raw []byte) *provider.Response {
 		StopReason:  normalizeStopReason(r.StopReason),
 		Usage:       usageFromWire(r.Usage),
 		Model:       r.Model,
+		ID:          r.ID,
 		ProviderRaw: raw,
 	}
 }

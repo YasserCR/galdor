@@ -15,7 +15,7 @@
 //	    return err
 //	}
 //	resp, err := p.Generate(ctx, provider.Request{
-//	    Model:    "gemini-2.5-flash",
+//	    Model:    "gemini-3.8-flash",
 //	    Messages: []schema.Message{schema.UserMessage("hello")},
 //	})
 //

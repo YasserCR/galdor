@@ -401,9 +401,9 @@ func TestStreamableHTTP_ConcurrentSameSession(t *testing.T) {
 }
 
 // Regression for audit M29: two concurrent POSTs reusing one JSON-RPC id
-// must not clobber each other's reply slot. The first registers the id;
-// the second (same id, still in flight) must be rejected with 409
-// Conflict rather than orphaning the first request's reply.
+// must not clobber each other's reply slot. Stateless clients number
+// their requests independently, so both are served, each with its own
+// reply under its own id.
 func TestStreamableHTTP_DuplicateInFlightID(t *testing.T) {
 	t.Parallel()
 	baseURL, stop := startStreamableServerReg(t, slowRegistry(t))
@@ -456,17 +456,10 @@ func TestStreamableHTTP_DuplicateInFlightID(t *testing.T) {
 		}
 	}
 
-	var ok, conflict int
 	for _, s := range statuses {
-		switch s {
-		case http.StatusOK:
-			ok++
-		case http.StatusConflict:
-			conflict++
+		if s != http.StatusOK {
+			t.Fatalf("want both requests served with 200, got statuses %v (regression of M29)", statuses)
 		}
-	}
-	if ok != 1 || conflict != 1 {
-		t.Fatalf("want exactly one 200 and one 409 Conflict, got statuses %v (regression of M29)", statuses)
 	}
 }
 
@@ -512,12 +505,12 @@ func TestStreamableHTTP_InitializeNegotiatesProtocolVersion(t *testing.T) {
 
 	// A supported version is echoed back.
 	c := newStreamableClient(baseURL)
-	status, _, body := c.do(t, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"`+mcp.ProtocolVersion+`","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`))
+	status, _, body := c.do(t, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"`+mcp.LegacyProtocolVersion+`","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`))
 	if status != http.StatusOK {
 		t.Fatalf("init status = %d", status)
 	}
-	if got := decodeVersion(t, body); got != mcp.ProtocolVersion {
-		t.Errorf("supported version = %q, want %q", got, mcp.ProtocolVersion)
+	if got := decodeVersion(t, body); got != mcp.LegacyProtocolVersion {
+		t.Errorf("supported version = %q, want %q", got, mcp.LegacyProtocolVersion)
 	}
 
 	// An UNSUPPORTED version must NOT be echoed; the server answers with its
@@ -527,8 +520,8 @@ func TestStreamableHTTP_InitializeNegotiatesProtocolVersion(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("init status = %d", status)
 	}
-	if got := decodeVersion(t, body); got != mcp.ProtocolVersion {
-		t.Errorf("unsupported version should be renegotiated to %q, got %q", mcp.ProtocolVersion, got)
+	if got := decodeVersion(t, body); got != mcp.LegacyProtocolVersion {
+		t.Errorf("unsupported version should be renegotiated to %q, got %q", mcp.LegacyProtocolVersion, got)
 	}
 }
 

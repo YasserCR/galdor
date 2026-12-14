@@ -28,6 +28,11 @@ func TestNew_NativeProviders(t *testing.T) {
 			want: "openai",
 		},
 		{
+			name: "openai over the Responses API",
+			cfg:  Config{Provider: "openai-responses", APIKey: "sk-test"},
+			want: "openai",
+		},
+		{
 			name: "google",
 			cfg:  Config{Provider: "google", APIKey: "AIzaTest"},
 			want: "google",

@@ -112,6 +112,34 @@ the gate ensures a human had a chance to act; the check ensures
 that even a buggy or compromised approver UI can't drive the
 action past policy.
 
+## Approving an agent's tool calls
+
+For a ReAct agent you do not need to add a gate yourself. Set `agent.Config.NeedsApproval` to pick the tool calls a person must approve. Without `Approve`, the run pauses before running them and returns `graph.ErrInterrupted`. Record a decision for each call in `State.Approvals`, keyed by call ID, then resume:
+
+```go
+r, _ := agent.NewReAct(agent.Config{
+    Provider: p, Model: m, Tools: reg,
+    NeedsApproval: func(c schema.ToolCall) bool { return c.Name == "wire_transfer" },
+})
+ckpt := graph.NewMemoryCheckpointer[agent.State]()
+opts := graph.RunOptions[agent.State]{RunID: runID, Checkpointer: ckpt}
+
+_, err := r.InvokeWith(ctx, agent.State{Messages: msgs}, opts)
+if errors.Is(err, graph.ErrInterrupted) {
+    ck, _, _ := ckpt.Load(ctx, runID)
+    st := ck.State
+    st.Approvals = map[string]agent.Approval{}
+    for _, c := range st.PendingToolCalls() {
+        st.Approvals[c.ID] = agent.Approval{Approved: reviewer.Approves(c), Reason: "over the daily limit"}
+    }
+    opts.OverrideState = &st
+    final, err := r.Resume(ctx, opts)
+    ...
+}
+```
+
+Resuming without a decision for every waiting call fails with `agent.ErrApprovalPending` instead of running them. A denied call does not run; the model receives a tool result that says it was denied, with the reason. When a person can answer on the spot, set `Approve` instead and the loop asks it while the run waits. See [Agent](../concepts/agent.md#8-approve-tool-calls-before-they-run).
+
 ## Common variations
 
 ### Multiple gates

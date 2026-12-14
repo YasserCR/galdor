@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/YasserCR/galdor/pkg/provider"
@@ -62,38 +63,63 @@ type streamReader struct {
 	usage   schema.Usage
 	stopped bool
 	closed  bool
-
-	// reasoning accumulates extended-thinking deltas so they can be
-	// attached to the terminal MessageStop as a thinking part (the live
-	// stream stays clean — thinking deltas are not forwarded).
-	reasoning strings.Builder
-	signature strings.Builder
 }
 
-// stopMessage builds the terminal assistant Message carrying any
-// accumulated reasoning, or nil when none was streamed. The text itself
-// rides the content deltas, so this message holds only the thinking part.
+// stopMessage builds the terminal assistant Message carrying the turn's
+// thinking blocks, or nil when none was streamed. The text itself rides the
+// content deltas, so this message holds only thinking parts. Each block
+// stays a separate part with its own signature, in wire order: the API
+// verifies every signature when the turn is sent back, so blocks can't be
+// merged. A signed block is kept even when its text is empty, which is
+// what models that omit the thinking text by default stream.
 func (r *streamReader) stopMessage() *schema.Message {
-	if r.reasoning.Len() == 0 {
+	idx := make([]int, 0, len(r.blocks))
+	for i, b := range r.blocks {
+		if b.kind == "thinking" || b.kind == "redacted_thinking" {
+			idx = append(idx, i)
+		}
+	}
+	if len(idx) == 0 {
 		return nil
 	}
-	return &schema.Message{
-		Role: schema.RoleAssistant,
-		Content: []schema.ContentPart{{
-			Type:      schema.ContentTypeThinking,
-			Text:      r.reasoning.String(),
-			Signature: r.signature.String(),
-		}},
+	sort.Ints(idx)
+	msg := &schema.Message{Role: schema.RoleAssistant}
+	for _, i := range idx {
+		b := r.blocks[i]
+		switch {
+		case b.kind == "redacted_thinking" && b.data != "":
+			msg.Content = append(msg.Content, schema.ContentPart{
+				Type:      schema.ContentTypeRedactedThinking,
+				Signature: b.data,
+			})
+		case b.kind == "thinking" && (b.thinking.Len() > 0 || b.signature.Len() > 0):
+			msg.Content = append(msg.Content, schema.ContentPart{
+				Type:      schema.ContentTypeThinking,
+				Text:      b.thinking.String(),
+				Signature: b.signature.String(),
+			})
+		}
 	}
+	if len(msg.Content) == 0 {
+		return nil
+	}
+	return msg
 }
 
 // blockState tracks the partial state of a single content block as deltas
 // arrive. Anthropic streams one block at a time but the index makes the
 // association explicit.
 type blockState struct {
-	kind     string // "text" or "tool_use"
+	kind     string // "text", "tool_use", "thinking" or "redacted_thinking"
 	toolID   string
 	toolName string
+
+	// thinking and signature accumulate a thinking block's deltas; data is
+	// a redacted_thinking block's opaque payload. Thinking is not
+	// forwarded on the live stream; it rides the terminal MessageStop.
+	thinking  strings.Builder
+	signature strings.Builder
+	data      string
 }
 
 // Recv implements provider.StreamReader.
@@ -183,6 +209,7 @@ func (r *streamReader) handleEvent(ev sseEvent) (provider.Event, bool, error) {
 	case "message_start":
 		var p struct {
 			Message struct {
+				ID    string    `json:"id"`
 				Model string    `json:"model"`
 				Usage wireUsage `json:"usage"`
 			} `json:"message"`
@@ -193,28 +220,36 @@ func (r *streamReader) handleEvent(ev sseEvent) (provider.Event, bool, error) {
 		r.model = p.Message.Model
 		r.usage = usageFromWire(p.Message.Usage)
 		return provider.Event{
-			Type:  provider.EventMessageStart,
-			Model: r.model,
-			Usage: r.usage,
+			Type:       provider.EventMessageStart,
+			Model:      r.model,
+			ResponseID: p.Message.ID,
+			Usage:      r.usage,
 		}, true, nil
 
 	case "content_block_start":
 		var p struct {
 			Index        int `json:"index"`
 			ContentBlock struct {
-				Type string `json:"type"`
-				ID   string `json:"id,omitempty"`
-				Name string `json:"name,omitempty"`
+				Type      string `json:"type"`
+				ID        string `json:"id,omitempty"`
+				Name      string `json:"name,omitempty"`
+				Thinking  string `json:"thinking,omitempty"`
+				Signature string `json:"signature,omitempty"`
+				Data      string `json:"data,omitempty"`
 			} `json:"content_block"`
 		}
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
 			return provider.Event{}, false, err
 		}
-		r.blocks[p.Index] = &blockState{
+		bs := &blockState{
 			kind:     p.ContentBlock.Type,
 			toolID:   p.ContentBlock.ID,
 			toolName: p.ContentBlock.Name,
+			data:     p.ContentBlock.Data,
 		}
+		bs.thinking.WriteString(p.ContentBlock.Thinking)
+		bs.signature.WriteString(p.ContentBlock.Signature)
+		r.blocks[p.Index] = bs
 		if p.ContentBlock.Type == "tool_use" {
 			// Surface the first delta so consumers see the tool name early.
 			return provider.Event{
@@ -247,10 +282,14 @@ func (r *streamReader) handleEvent(ev sseEvent) (provider.Event, bool, error) {
 			return provider.Event{Type: provider.EventContentDelta, ContentDelta: p.Delta.Text}, true, nil
 		case "thinking_delta":
 			// Accumulate reasoning; do not forward it on the live stream.
-			r.reasoning.WriteString(p.Delta.Thinking)
+			if b != nil {
+				b.thinking.WriteString(p.Delta.Thinking)
+			}
 			return provider.Event{}, false, nil
 		case "signature_delta":
-			r.signature.WriteString(p.Delta.Signature)
+			if b != nil {
+				b.signature.WriteString(p.Delta.Signature)
+			}
 			return provider.Event{}, false, nil
 		case "input_json_delta":
 			if b == nil {

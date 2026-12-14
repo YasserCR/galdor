@@ -15,8 +15,7 @@ import (
 )
 
 // TestConcurrentSameIDSend exercises the data race fixed in A2: many
-// goroutines fire tasks/send with the SAME client-supplied id while
-// others fire tasks/get. The handler mutates History/Status. Run with
+// goroutines send to the SAME task while others fire GetTask. The handler mutates History/Status. Run with
 // -race; it must be race-clean and must not panic on concurrent slice
 // append.
 func TestConcurrentSameIDSend(t *testing.T) {
@@ -31,21 +30,26 @@ func TestConcurrentSameIDSend(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	const id = "shared-id"
+	created, err := c.SendTask(ctx, a2a.UserText("start"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.ID
 	const n = 16
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			if _, err := c.SendTask(ctx, a2a.UserText("hi"), a2a.WithTaskID(id)); err != nil {
-				t.Errorf("SendTask: %v", err)
+			if _, serr := c.SendTask(ctx, a2a.UserText("hi"), a2a.WithTaskID(id)); serr != nil {
+				t.Errorf("SendTask: %v", serr)
 			}
 		}()
 		go func() {
 			defer wg.Done()
-			// May 404 before the first send lands; only real errors fail.
-			_, _ = c.GetTask(ctx, id, 0)
+			if _, gerr := c.GetTask(ctx, id, 0); gerr != nil {
+				t.Errorf("GetTask: %v", gerr)
+			}
 		}()
 	}
 	wg.Wait()
@@ -54,9 +58,9 @@ func TestConcurrentSameIDSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each send appends a user + agent turn: 2*n messages.
-	if len(got.History) != 2*n {
-		t.Errorf("history = %d, want %d", len(got.History), 2*n)
+	// Each send appends a user + agent turn: 2*(n+1) messages.
+	if len(got.History) != 2*(n+1) {
+		t.Errorf("history = %d, want %d", len(got.History), 2*(n+1))
 	}
 }
 

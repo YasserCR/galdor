@@ -21,8 +21,10 @@ import (
 // nobody — it waits for a caller that never arrives and the handshake
 // times out. Reaching a remote SSE server needs this side.
 //
-// The protocol, which predates Streamable HTTP and is still the only one
-// many deployed servers speak:
+// The protocol is the 2024-11-05 revision's, which the specification
+// deprecates in favor of Streamable HTTP; use this transport only for a
+// server that speaks nothing newer. Client.Initialize falls back to the
+// initialize handshake over it. The protocol:
 //
 //   - GET rawURL opens the event stream. The first event is `endpoint`,
 //     whose data is the URL that requests must be POSTed to — absolute,

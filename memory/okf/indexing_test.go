@@ -126,11 +126,11 @@ func TestStore_SectionFilter(t *testing.T) {
 	}
 }
 
-func TestStore_TimestampFilters(t *testing.T) {
+func TestStore_GeneratedAtFilters(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)
-	// Fixture timestamps: mrr 2026-06-04, churn 2026-06-04, subscriptions
-	// 2026-06-02. All three match "recurring".
+	// Fixture generated.at: subscriptions 2026-06-02, every other concept
+	// 2026-06-04. Several match "recurring".
 	const cut = "2026-06-03"
 
 	since, err := s.Retrieve(ctx, memory.Query{
@@ -161,6 +161,22 @@ func TestStore_TimestampFilters(t *testing.T) {
 		if got := r.Chunk.Metadata[MetaConceptID]; got != "tables/subscriptions" {
 			t.Fatalf("until=2026-06-03 kept %q, want only subscriptions", got)
 		}
+	}
+}
+
+func TestStore_BadTimestampFilter(t *testing.T) {
+	s := openStore(t)
+	_, err := s.Retrieve(context.Background(), memory.Query{
+		Text: "recurring", Filter: map[string]string{FilterSince: "June 3rd"},
+	})
+	if err == nil {
+		t.Fatal("an unparseable since bound should be an error")
+	}
+	_, err = s.Retrieve(context.Background(), memory.Query{
+		Text: "recurring", Filter: map[string]string{FilterMinTrust: "high"},
+	})
+	if err == nil {
+		t.Fatal("an unknown trust tier should be an error")
 	}
 }
 

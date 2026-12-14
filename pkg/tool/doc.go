@@ -25,7 +25,7 @@
 //	defs, _ := reg.ToolDefs()
 //
 //	resp, _ := provider.Generate(ctx, provider.Request{
-//	    Model:    "claude-3-5-haiku-20241022",
+//	    Model:    "claude-haiku-4-5",
 //	    Messages: ...,
 //	    Tools:    defs,
 //	})

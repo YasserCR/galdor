@@ -2,6 +2,7 @@ package a2a_test
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ func newTestServer(t *testing.T, handler a2a.Handler) (*a2a.Client, func()) {
 	srv := a2a.NewServer(card, handler)
 	ts := httptest.NewServer(srv)
 	c := a2a.NewClient(ts.URL)
-	return c, func() { ts.Close() }
+	return c, func() { _ = srv.Close(); ts.Close() }
 }
 
 func TestFetchAgentCard(t *testing.T) {
@@ -240,9 +241,8 @@ type contextErr string
 
 func (e contextErr) Error() string { return string(e) }
 
-// Regression (audit low): Metadata and SessionID sent with a CONTINUING
-// message (task reuse) must be applied, not dropped — only the creation-time
-// values used to survive.
+// Regression (audit low): Metadata sent with a CONTINUING message (task
+// reuse) must be merged, not dropped, and the task keeps its context.
 func TestSendTask_ReuseAppliesMetadataAndSession(t *testing.T) {
 	t.Parallel()
 	c, cleanup := newTestServer(t, a2a.HandlerFunc(func(_ context.Context, task *a2a.Task) error {
@@ -264,21 +264,29 @@ func TestSendTask_ReuseAppliesMetadataAndSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	first, err := c.SendTask(ctx, a2a.UserText("turn one"),
+		a2a.WithSessionID("sess-42"),
 		a2a.WithMetadata(map[string]any{"a": "1"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Continue the task with NEW metadata + a session id.
+	// A different context for the same task is refused.
+	_, err = c.SendTask(ctx, a2a.UserText("elsewhere"),
+		a2a.WithTaskID(first.ID), a2a.WithContextID("other"))
+	var rpcErr *a2a.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != a2a.ErrCodeInvalidParams {
+		t.Errorf("mismatched context: err = %v, want ErrCodeInvalidParams", err)
+	}
+	// Continue the task with NEW metadata.
 	second, err := c.SendTask(ctx, a2a.UserText("turn two"),
 		a2a.WithTaskID(first.ID),
-		a2a.WithSessionID("sess-42"),
 		a2a.WithMetadata(map[string]any{"b": "2"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.SessionID != "sess-42" {
-		t.Errorf("SessionID = %q, want sess-42 (reuse must apply it)", second.SessionID)
+	if second.SessionID != "sess-42" || second.ContextID != "sess-42" {
+		t.Errorf("SessionID = %q, ContextID = %q, want sess-42", second.SessionID, second.ContextID)
 	}
+
 	// Both the original and the continuing metadata must be present (merge).
 	if second.Metadata["a"] != "1" || second.Metadata["b"] != "2" {
 		t.Errorf("Metadata = %+v, want merged {a:1, b:2}", second.Metadata)

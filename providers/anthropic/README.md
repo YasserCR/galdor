@@ -78,10 +78,12 @@ export ANTHROPIC_API_KEY=sk-ant-...
 go test -tags=integration -race ./...
 ```
 
-The integration suite uses minimal prompts (`MaxTokens` capped at 32) and
-exercises the basic generation path on `claude-haiku-4-5`,
-`claude-sonnet-4-6` and `claude-opus-4-7`, plus a streaming smoke test
-on Haiku. Expected total cost: well under one US cent per run.
+The integration suite uses minimal prompts and exercises the basic
+generation path on `claude-haiku-4-5`, `claude-sonnet-4-6`,
+`claude-opus-4-7` and `claude-haiku-5-5`, a streaming smoke test on Haiku,
+a reasoning + tool loop on Haiku 4.5 (thinking budget) and Haiku 5.5
+(adaptive thinking), and structured output on Haiku 4.5 and Sonnet 5.5.
+Expected total cost: about one US cent per run.
 
 ## Configuration knobs
 
@@ -96,7 +98,29 @@ on Haiku. Expected total cost: well under one US cent per run.
 ## Notes and gotchas
 
 - `Request.ToolChoice = ToolChoiceRequired` maps to Anthropic's
-  `tool_choice.type = "any"`.
+  `tool_choice.type = "any"`. Claude Opus and Sonnet 5.5 and later, and
+  Claude Fable and Mythos 5.1 and later, reject a forced tool choice; on
+  those models the request is sent with `"auto"`, so the tool call is the
+  model's decision rather than a guarantee. Name the tool in the prompt
+  when the call matters.
+- `Request.Reasoning` maps per model. Claude 4.6 and later (and any model
+  ID the adapter doesn't recognize) get adaptive thinking:
+  `Reasoning.Effort` becomes `output_config.effort` (`low` to `max`; not
+  every model accepts every level) and the reasoning comes back
+  summarized as `thinking` parts. `Reasoning.Budget` is ignored there.
+  Claude Haiku 4.5, Opus 4.5 and older models take `Reasoning.Budget` as
+  `budget_tokens` (minimum 1024) and ignore `Effort`. Turning reasoning on
+  drops `Temperature` and `TopP`.
+- Thinking blocks are kept on the response message, signature included,
+  even when the model returns them with empty text, and must be sent back
+  unchanged on the next turn of a tool loop. Appending the response
+  message to the history does that.
+- `Request.ResponseFormat` with a JSON schema: on models that reject a
+  forced tool choice the schema goes in `output_config.format`, the JSON
+  arrives as the reply text, and tools and reasoning can be used in the
+  same request. On other models it is sent as a single forced tool, which
+  replaces any `Tools` on the request and can't be combined with
+  reasoning on Haiku 4.5, Opus 4.5 and older models.
 - `MaxTokens` defaults to 1024 when unset, matching Anthropic's API
   requirement that the field be present.
 - `Response.ProviderRaw` carries the original JSON body so trace

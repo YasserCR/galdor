@@ -119,14 +119,19 @@ type wireChoice struct {
 }
 
 type wireUsage struct {
-	PromptTokens        int               `json:"prompt_tokens"`
-	CompletionTokens    int               `json:"completion_tokens"`
-	TotalTokens         int               `json:"total_tokens"`
-	PromptTokensDetails *wireTokenDetails `json:"prompt_tokens_details,omitempty"`
+	PromptTokens            int                   `json:"prompt_tokens"`
+	CompletionTokens        int                   `json:"completion_tokens"`
+	TotalTokens             int                   `json:"total_tokens"`
+	PromptTokensDetails     *wireTokenDetails     `json:"prompt_tokens_details,omitempty"`
+	CompletionTokensDetails *wireCompletionDetail `json:"completion_tokens_details,omitempty"`
 }
 
 type wireTokenDetails struct {
 	CachedTokens int `json:"cached_tokens"`
+}
+
+type wireCompletionDetail struct {
+	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
 // chunk is one streaming chat completion chunk.

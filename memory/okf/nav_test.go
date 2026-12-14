@@ -24,10 +24,10 @@ func TestBundle_Children(t *testing.T) {
 
 func TestBundle_Dirs(t *testing.T) {
 	b := loadBundle(t)
-	if got := b.Dirs(""); !reflect.DeepEqual(got, []string{"references", "tables"}) {
-		t.Fatalf("Dirs(root) = %v, want [references tables]", got)
+	if got := b.Dirs(""); !reflect.DeepEqual(got, []string{"computations", "references", "tables"}) {
+		t.Fatalf("Dirs(root) = %v, want [computations references tables]", got)
 	}
-	if got := b.Dirs("references"); !reflect.DeepEqual(got, []string{"references/metrics"}) {
+	if got := b.Dirs("references"); !reflect.DeepEqual(got, []string{"references/attesters", "references/metrics"}) {
 		t.Fatalf("Dirs(references) = %v", got)
 	}
 	// A leaf directory (only concept files) has no subdirectories.
@@ -35,7 +35,7 @@ func TestBundle_Dirs(t *testing.T) {
 		t.Fatalf("Dirs(references/metrics) = %v, want none", got)
 	}
 	// "." normalizes to root.
-	if got := b.Dirs("."); !reflect.DeepEqual(got, []string{"references", "tables"}) {
+	if got := b.Dirs("."); !reflect.DeepEqual(got, []string{"computations", "references", "tables"}) {
 		t.Fatalf(`Dirs(".") = %v`, got)
 	}
 }
@@ -48,14 +48,14 @@ func TestBundle_ParentAndConcept(t *testing.T) {
 	if got := b.Parent("tables/subscriptions"); got != "tables" {
 		t.Fatalf("Parent(subscriptions) = %q", got)
 	}
-	c, ok := b.Concept("references/metrics/mrr")
+	c, ok := b.Lookup("references/metrics/mrr")
 	if !ok {
 		t.Fatal("Concept(mrr) not found")
 	}
-	if c.Metadata[MetaType] != "Metric" {
-		t.Fatalf("Concept(mrr) type = %q", c.Metadata[MetaType])
+	if c.Type != "Metric" {
+		t.Fatalf("Concept(mrr) type = %q", c.Type)
 	}
-	if _, ok := b.Concept("does/not/exist"); ok {
+	if _, ok := b.Lookup("does/not/exist"); ok {
 		t.Fatal("Concept(missing) reported found")
 	}
 }
@@ -73,15 +73,18 @@ func TestNewBrowseTool_Root(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute(root): %v", err)
 	}
-	if !reflect.DeepEqual(out.Subdirs, []string{"references", "tables"}) {
+	if !reflect.DeepEqual(out.Subdirs, []string{"computations", "references", "tables"}) {
 		t.Fatalf("root Subdirs = %v", out.Subdirs)
 	}
 	if len(out.Concepts) != 0 {
 		t.Fatalf("root Concepts = %v, want none", out.Concepts)
 	}
-	// The root has a real index.md (carrying okf_version), so not synthesized.
+	// The root has a real index.md, whose bundle metadata titles it.
 	if out.Synthesized {
 		t.Fatal("root browse marked synthesized despite a real index.md")
+	}
+	if out.Title != "Acme subscriptions" || out.Description == "" {
+		t.Fatalf("root title/description = %q / %q", out.Title, out.Description)
 	}
 }
 
@@ -106,6 +109,9 @@ func TestNewBrowseTool_RealIndexDir(t *testing.T) {
 		}
 		if c.Title == "" || c.Description == "" {
 			t.Fatalf("child %q missing title/description", c.ConceptID)
+		}
+		if c.Status != StatusStable {
+			t.Fatalf("child %q status = %q, want stable", c.ConceptID, c.Status)
 		}
 	}
 }

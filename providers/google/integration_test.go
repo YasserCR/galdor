@@ -4,9 +4,12 @@ package google
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,8 +31,8 @@ import (
 // production aliases. Add others by setting GOOGLE_EXTRA_MODELS to a
 // comma-separated list.
 var testModels = []string{
-	"gemini-2.5-flash",
-	"gemini-2.5-flash-lite",
+	"gemini-3.8-flash",
+	"gemini-3.5-flash-lite",
 }
 
 func newIntegrationProvider(t *testing.T) *Provider {
@@ -45,8 +48,11 @@ func newIntegrationProvider(t *testing.T) *Provider {
 	return p
 }
 
+// smallMaxTokens leaves room for the thinking that Gemini 3.x flash
+// models do before answering: thought tokens count against the output
+// cap, so a tight cap ends the turn with an empty reply.
 func smallMaxTokens() *int {
-	v := 32
+	v := 512
 	return &v
 }
 
@@ -87,7 +93,7 @@ func TestIntegration_Stream(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	stream, err := p.Stream(ctx, provider.Request{
-		Model:     "gemini-2.5-flash",
+		Model:     "gemini-3.8-flash",
 		MaxTokens: smallMaxTokens(),
 		Messages: []schema.Message{
 			schema.UserMessage("Count 1 to 3, comma-separated, nothing else."),
@@ -136,11 +142,84 @@ func TestIntegration_AuthFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err = p.Generate(ctx, provider.Request{
-		Model:     "gemini-2.5-flash",
+		Model:     "gemini-3.8-flash",
 		MaxTokens: smallMaxTokens(),
 		Messages:  []schema.Message{schema.UserMessage("hi")},
 	})
 	if !errors.Is(err, provider.ErrAuth) {
 		t.Fatalf("err = %v, want ErrAuth", err)
+	}
+}
+
+// TestIntegration_ThinkingLevel checks that Reasoning.Effort reaches Gemini
+// 3+ as thinkingLevel and that thought summaries come back.
+func TestIntegration_ThinkingLevel(t *testing.T) {
+	p := newIntegrationProvider(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	maxTokens := 2048
+	resp, err := p.Generate(ctx, provider.Request{
+		Model:     "gemini-3.8-flash",
+		MaxTokens: &maxTokens,
+		Reasoning: &provider.ReasoningConfig{Enabled: true, Effort: provider.ReasoningEffortLow},
+		Messages:  []schema.Message{schema.UserMessage("What is 17*23? Reply with the number.")},
+	})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	thought := false
+	for _, part := range resp.Message.Content {
+		if part.Type == schema.ContentTypeThinking && part.Text != "" {
+			thought = true
+		}
+	}
+	if !thought {
+		t.Errorf("no thought summary in %+v", resp.Message.Content)
+	}
+	if resp.Message.Text() == "" {
+		t.Errorf("empty answer (stop=%s)", resp.StopReason)
+	}
+}
+
+type mulArgs struct {
+	A int `json:"a"`
+	B int `json:"b"`
+}
+
+// TestIntegration_ToolRoundTrip sends a struct-derived tool schema (with
+// additionalProperties), lets the model call it, sends the result back
+// with the model's thought signature, and checks the final answer.
+func TestIntegration_ToolRoundTrip(t *testing.T) {
+	p := newIntegrationProvider(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	tools := []schema.ToolDef{{
+		Name:        "multiply",
+		Description: "Multiply two integers",
+		Schema: json.RawMessage(`{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},` +
+			`"required":["a","b"],"additionalProperties":false}`),
+	}}
+	msgs := []schema.Message{schema.UserMessage("Use the multiply tool to compute 17*23, then answer with just the number.")}
+	max := 1024
+	resp, err := p.Generate(ctx, provider.Request{Model: testModels[1], Messages: msgs, Tools: tools, MaxTokens: &max})
+	if err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if len(resp.Message.ToolCalls) != 1 {
+		t.Fatalf("tool calls = %+v", resp.Message.ToolCalls)
+	}
+	call := resp.Message.ToolCalls[0]
+	var args mulArgs
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		t.Fatalf("arguments %s: %v", call.Arguments, err)
+	}
+	msgs = append(msgs, resp.Message,
+		schema.ToolResultMessage(call.ID, fmt.Sprintf(`{"product":%d}`, args.A*args.B)))
+	resp, err = p.Generate(ctx, provider.Request{Model: testModels[1], Messages: msgs, Tools: tools, MaxTokens: &max})
+	if err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if got := resp.Message.Text(); !strings.Contains(got, "391") {
+		t.Errorf("answer = %q, want 391", got)
 	}
 }

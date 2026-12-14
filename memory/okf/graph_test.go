@@ -2,6 +2,7 @@ package okf
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 
@@ -11,19 +12,27 @@ import (
 func TestBundle_OutlinksInlinks(t *testing.T) {
 	b := loadBundle(t)
 
+	// Body links come first, in document order: a relative link and a
+	// root-relative one (§6.1).
 	out := b.Outlinks("references/metrics/mrr")
-	if len(out) != 1 || out[0] != "tables/subscriptions" {
-		t.Fatalf("Outlinks(mrr) = %v, want [tables/subscriptions]", out)
+	if !slices.Equal(out, []string{"tables/subscriptions", "computations/mrr_total"}) {
+		t.Fatalf("Outlinks(mrr) = %v", out)
 	}
-	// The reverse edge: the table is linked from the metric.
+	// A path field that resolves to a concept is an edge too (§6.4): the
+	// computation's executor.resource names the run_on_bq playbook. Its
+	// attester.resource is an asset, so it is no edge.
+	out = b.Outlinks("computations/mrr_total")
+	if !slices.Equal(out, []string{"tables/subscriptions", "references/attesters/run_on_bq"}) {
+		t.Fatalf("Outlinks(mrr_total) = %v", out)
+	}
 	in := b.Inlinks("tables/subscriptions")
-	if len(in) != 1 || in[0] != "references/metrics/mrr" {
-		t.Fatalf("Inlinks(subscriptions) = %v, want [references/metrics/mrr]", in)
+	if !slices.Equal(in, []string{"computations/mrr_total", "references/metrics/mrr"}) {
+		t.Fatalf("Inlinks(subscriptions) = %v", in)
 	}
-	// Nothing links to the metric, and it is a leaf's source.
 	if in := b.Inlinks("references/metrics/mrr"); len(in) != 0 {
 		t.Fatalf("Inlinks(mrr) = %v, want none", in)
 	}
+	// The resource is a warehouse URI and the source a URL: no edges.
 	if out := b.Outlinks("tables/subscriptions"); len(out) != 0 {
 		t.Fatalf("Outlinks(subscriptions) = %v, want none", out)
 	}
@@ -35,19 +44,19 @@ func TestBundle_Neighborhood(t *testing.T) {
 		t.Fatalf("Neighborhood depth 0 = %v, want nil", got)
 	}
 	got := b.Neighborhood("references/metrics/mrr", 1)
-	if len(got) != 1 || got[0] != "tables/subscriptions" {
-		t.Fatalf("Neighborhood depth 1 = %v, want [tables/subscriptions]", got)
+	if !slices.Equal(got, []string{"tables/subscriptions", "computations/mrr_total"}) {
+		t.Fatalf("Neighborhood depth 1 = %v", got)
 	}
-	// The table has no further outlinks, so depth 2 adds nothing.
-	if got := b.Neighborhood("references/metrics/mrr", 2); len(got) != 1 {
-		t.Fatalf("Neighborhood depth 2 = %v, want 1 concept", got)
+	got = b.Neighborhood("references/metrics/mrr", 2)
+	if !slices.Equal(got, []string{"tables/subscriptions", "computations/mrr_total", "references/attesters/run_on_bq"}) {
+		t.Fatalf("Neighborhood depth 2 = %v", got)
 	}
 }
 
 // expanderStore builds an okf.Store over the bundle's concepts.
 func expanderStore(t *testing.T, b *Bundle) *Store {
 	t.Helper()
-	s, err := NewStore(context.Background(), ChunkConcepts(b.Concepts))
+	s, err := NewStore(context.Background(), ChunkConcepts(b.Documents()))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -61,19 +70,14 @@ func TestGraphExpander_AppendsForwardNeighbors(t *testing.T) {
 	exp := &GraphExpander{Inner: expanderStore(t, b), Bundle: b}
 
 	// K=1: the base ranking returns only mrr; the expander then appends its
-	// single outlink, tables/subscriptions.
+	// two outlinks, tied on score and ordered by id.
 	res, err := exp.Retrieve(ctx, memory.Query{Text: "monthly recurring revenue", K: 1})
 	if err != nil {
 		t.Fatalf("Retrieve: %v", err)
 	}
-	if len(res) != 2 {
-		t.Fatalf("len(res) = %d, want 2 (1 base + 1 expanded): %v", len(res), conceptIDs(res))
-	}
-	if res[0].Chunk.Metadata[MetaConceptID] != "references/metrics/mrr" {
-		t.Fatalf("base hit = %q, want mrr", res[0].Chunk.Metadata[MetaConceptID])
-	}
-	if res[1].Chunk.Metadata[MetaConceptID] != "tables/subscriptions" {
-		t.Fatalf("expanded hit = %q, want tables/subscriptions", res[1].Chunk.Metadata[MetaConceptID])
+	want := []string{"references/metrics/mrr", "computations/mrr_total", "tables/subscriptions"}
+	if got := conceptIDs(res); !slices.Equal(got, want) {
+		t.Fatalf("results = %v, want %v", got, want)
 	}
 	// The expanded neighbor must rank below its seed (decayed score).
 	if !(res[1].Score < res[0].Score) {
@@ -104,16 +108,14 @@ func TestGraphExpander_IncludeInlinks(t *testing.T) {
 	b := loadBundle(t)
 	exp := &GraphExpander{Inner: expanderStore(t, b), Bundle: b, IncludeInlinks: true}
 
-	// Now a subscriptions hit expands backward to the metric that links it.
+	// Now a subscriptions hit expands backward to the concepts that link it.
 	res, err := exp.Retrieve(ctx, memory.Query{Text: "past_due lifecycle state", K: 1})
 	if err != nil {
 		t.Fatalf("Retrieve: %v", err)
 	}
-	if len(res) != 2 {
-		t.Fatalf("len(res) = %d, want 2: %v", len(res), conceptIDs(res))
-	}
-	if res[1].Chunk.Metadata[MetaConceptID] != "references/metrics/mrr" {
-		t.Fatalf("inlink-expanded hit = %q, want mrr", res[1].Chunk.Metadata[MetaConceptID])
+	want := []string{"tables/subscriptions", "computations/mrr_total", "references/metrics/mrr"}
+	if got := conceptIDs(res); !slices.Equal(got, want) {
+		t.Fatalf("results = %v, want %v", got, want)
 	}
 }
 
@@ -155,7 +157,7 @@ func TestBundle_ConcurrentLazyBuild(t *testing.T) {
 			b.Neighborhood("references/metrics/mrr", 2)
 			b.Children("references/metrics")
 			b.Dirs("")
-			b.Concept("tables/subscriptions")
+			b.Lookup("tables/subscriptions")
 			_, _ = exp.Retrieve(ctx, memory.Query{Text: "recurring revenue", K: 2})
 		})
 	}

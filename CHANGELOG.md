@@ -5,11 +5,392 @@ All notable changes to galdor are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Pre-1.0 conventions: minor versions (v0.x.0) may introduce breaking changes;
-patch versions (v0.x.y) are reserved for backward-compatible fixes and release
-hygiene (docs, build metadata).
+Since v1.0.0, a minor version adds features and may deprecate names, and
+code written against an earlier v1 release keeps compiling. Deprecated names
+stay until a v2. A patch version holds fixes and release hygiene (docs, build
+metadata).
 
 ## [Unreleased]
+
+## [1.9.0] - 2026-12-14
+
+### Security
+- **Go floor raised to 1.26.12.** Go 1.25 no longer receives security
+  fixes, and Go 1.26.0 through 1.26.11 carry stdlib vulnerabilities that
+  `govulncheck` reports on galdor's code paths (`net/http`:
+  GO-2026-6612, GO-2026-6613, GO-2026-6617, GO-2026-6859, GO-2026-7049,
+  GO-2026-7051, GO-2026-7052; `crypto/x509`: GO-2026-6809). Every module's
+  `go` directive now requires the patched release, so builds that still
+  use Go 1.25 must upgrade.
+
+### Added
+- **`providers/openai`: the Responses API.** Set `Config.API` to
+  `openai.APIResponses` to send requests to `/v1/responses` instead of
+  `/v1/chat/completions`, which stays the default. OpenAI's GPT-6 models
+  need it to use function tools with reasoning. Requests are sent with
+  `store: false`, and the encrypted reasoning comes back as signed
+  thinking parts that carry the model's reasoning across tool calls when
+  the assistant message is sent back. Streaming, tools, structured output,
+  vision and reasoning are supported; stop sequences are not, because the
+  API has none. `providerset` selects this mode with the provider name
+  `openai-responses`.
+- **`observability.WithMeter`: GenAI client metrics.** Inference duration,
+  time to first chunk, per-call token histograms, token usage counters
+  (input, output, cache read, cache write, reasoning) and tool execution
+  duration, with the conventions' names, attributes and bucket
+  boundaries. `InstrumentTool` and `InstrumentRegistry` now take the same
+  options as `InstrumentProvider`.
+- **`observability.AsAgent`.** Passed to `TraceHooks`, it names the run
+  span `invoke_agent {name}` with `gen_ai.agent.name` and
+  `gen_ai.agent.description`, and stamps the agent name on the provider
+  and tool spans and metrics inside the run. `WithAgentName` does the
+  same for spans started under a context, without a graph.
+- **`observability.DecodeInputMessages`, `DecodeOutputMessages`,
+  `DecodeToolDefinitions` and `OperationOf`** read recorded spans back:
+  the first three turn the content attributes into `schema` values,
+  `OperationOf` tells which operation a stored span records, for runs
+  recorded by this and earlier versions.
+- **`provider.Response.ID` and `provider.Event.ResponseID`**, the
+  provider's identifier for the response, filled by the Anthropic, OpenAI
+  (both APIs) and Gemini adapters and recorded as `gen_ai.response.id`.
+- **`schema.Usage.ReasoningTokens`**, the output tokens spent reasoning,
+  filled by the OpenAI (both APIs) and Gemini adapters.
+- **`tool.WithCallID` and `tool.CallIDFromContext`.** `tool.ExecuteCalls`
+  puts the model's call ID in the context of each tool it runs.
+- **`provider.ReasoningEffortXHigh` and `provider.ReasoningEffortMax`.**
+  Effort levels above `high`, accepted by recent Claude and OpenAI
+  reasoning models.
+- **`pkg/mcp`: MCP 2026-07-28, the stateless revision.** Every request
+  carries its protocol version, client identity and capabilities in
+  `_meta`, with no handshake. The server answers `server/discover`, puts
+  `resultType` and its identity on every result and `ttlMs` and
+  `cacheScope` on lists, and rejects an unsupported version with
+  `-32022` and the versions it supports. It keeps serving clients of the
+  handshake-based revisions (2024-11-05 through 2025-11-25) through
+  `initialize`, now with `ping`. `Client.Initialize` probes with
+  `server/discover` and falls back to `initialize` against an older
+  server. Also new:
+  - Tool descriptions carry `Title`, `Annotations`, `OutputSchema` and
+    `Icons`; `Server.DescribeTool` fills them in, and a tool with an
+    output schema returns `structuredContent`. `Server.Instructions` and
+    `Server.ToolsTTL` set the guidance and the tool-list cache hint.
+  - `Client.CallToolResult` returns the whole result (`ToolResult`):
+    text, image, audio and resource content, structured content and
+    `IsError`. `Client.ServerCapabilities` and `Client.Instructions`
+    report what the server advertised. `ListTools` follows pagination
+    cursors.
+  - Cancelling a call's context cancels it on the server:
+    `notifications/cancelled` over stdio, closing the request over
+    Streamable HTTP. The server cancels the tool's context.
+  - Streamable HTTP sends and validates the `MCP-Protocol-Version`,
+    `Mcp-Method`, `Mcp-Name` and `Mcp-Param-{Name}` headers (a mismatch
+    is a 400 with `-32020`), and answers an unknown method with 404. Any
+    number of clients can share the server endpoint, reusing each other's
+    request ids.
+  - `RPCError`, `ErrInputRequired`, `SupportedProtocolVersions`,
+    `LegacyProtocolVersion`, and the error codes `ErrCodeHeaderMismatch`,
+    `ErrCodeMissingClientCapability` and `ErrCodeUnsupportedVersion`.
+  Verified against live third-party MCP servers.
+- **`memory/okf`: Open Knowledge Format v0.3.** Concepts are typed
+  (`okf.Concept`): sources with their credibility signals and a usage
+  window, `generated` and `verified`, `status`, `superseded_by` and
+  `stale_after`, and the Attested Computation contract (`runtime`,
+  `parameters`, `computation`, `executor`, `attester`). Keys the format
+  does not define are kept in `Extensions`, at every level.
+  `Concept.Trust` computes the trust tier from current verification
+  events, `Concept.Stale` and `Concept.Current` apply the lifecycle, and
+  `Bundle.Computation` and `Bundle.Attestable` locate and check an
+  attested computation. The store filters by current status
+  (`FilterCurrent`), minimum trust tier (`FilterMinTrust`) and freshness
+  (`FilterFresh`), and `okf_search` takes the same filters and reports
+  each hit's status, trust tier, `stale_after` and replacement. The
+  bundle-root `index.md` exposes the bundle's `title`, `description`,
+  `license` and extension keys.
+- **`pkg/a2a`: Agent2Agent protocol 1.0.** The server publishes the card
+  at `/.well-known/agent-card.json`, with `supportedInterfaces` and cache
+  headers, and serves the 1.0 methods on the JSON-RPC binding:
+  - `SendMessage`, waiting for the turn to end or, with
+    `returnImmediately`, returning as soon as the task starts.
+  - `SendStreamingMessage` and `SubscribeToTask` over Server-Sent Events,
+    when the card declares streaming. `Task.SetStatus`, `AddArtifact` and
+    `AppendArtifact` send a handler's changes as they happen.
+  - `ListTasks`, with context, state and time filters and page tokens;
+    `CancelTask`, which cancels the handler's context; and
+    `GetExtendedAgentCard`, from `Server.ExtendedCard`.
+  - The `A2A-Version` header is checked (`-32009`), as are the extensions
+    the card marks required (`-32008`). Errors carry `google.rpc.ErrorInfo`
+    or `google.rpc.BadRequest` details. `Server.Close` stops running
+    handlers and open streams.
+  - The client has a method for every operation. `SendStreamingMessage`
+    and `SubscribeToTask` return an `iter.Seq2`.
+  - `NewClientFromCard` picks the card's JSON-RPC interface and tenant;
+    `WithTenant`, `WithExtensions`, `WithContextID` and
+    `WithReturnImmediately` are new options.
+  - Agent errors come back as `*a2a.Error`, whose `Reason` is the
+    `ErrorInfo` reason.
+  - Parts carry files (`FilePart`), URLs (`URLPart`) and structured data
+    (`DataPart`) as well as text; `Part.Kind` tells them apart.
+  Verified in both directions against the official A2A Python SDK
+  (`a2a-sdk` 1.4.1).
+- **`pkg/skill`: Agent Skills.** Loads `SKILL.md` skill directories in
+  the open Agent Skills format. `Scan` finds skills under several roots
+  in priority order and is lenient the way agent clients are expected to
+  be, reporting what it let through in `Warnings`; `Validate` applies the
+  specification's rules. `Set.Prompt` lists the skills for the system
+  prompt, and `Set.Tools` gives the model `activate_skill`, which returns
+  a skill's instructions and file list, and `read_skill_file`, which
+  reads a bundled file without leaving the skill's directory. Scripts are
+  never run.
+- **`pkg/compact`: context compaction.** `compact.Window` keeps the latest
+  messages; `compact.Summarize` replaces older turns with a model-written
+  summary once the conversation passes a token threshold, can keep chosen
+  tool results word for word, and reports the tokens it spent. Neither
+  separates a tool call from its results.
+- **`pkg/agent`: compaction, budgets, approvals, client tools and
+  streaming.**
+  - `Config.Compact` shortens the conversation before each model call.
+  - `State.Usage` totals the run's tokens; `Config.TokenBudget` stops the
+    loop once it is reached, and `Run` returns `ErrTokenBudget`.
+  - `Config.NeedsApproval` picks tool calls a person must approve.
+    `Config.Approve` asks while the run waits; without it the run pauses
+    with `graph.ErrInterrupted`, decisions go in `State.Approvals`, and
+    the run continues through `Resume` or by invoking again with the
+    returned state. Denied calls reach the model as a denial.
+  - `Config.ClientTools` declares tools the caller runs: the loop stops
+    with their calls in `State.PendingToolCalls`.
+  - `Config.OnStream` streams each model call and passes on every event.
+- **`pkg/agui`: AG-UI 1.0 endpoint.** `agui.NewHandler` serves an agent to
+  AG-UI front ends over server-sent events: streamed text and tool-call
+  arguments, server tool results, frontend tools finished with
+  `pendingToolCallIds`, tool approvals as `interrupt` outcomes answered
+  through `resume`, and token usage on `RUN_FINISHED`. Verified against
+  the official AG-UI client (`@ag-ui/client` 1.0.5) and the AG-UI 1.0
+  event schema.
+- **`temporalagent`: durable agents on Temporal.** A new module that runs
+  the ReAct loop as a Temporal workflow, with each model call and tool
+  call as an activity on a worker. Tool approvals arrive as a workflow
+  update with a validator, a query exposes the run's state, failures a
+  retry cannot fix are non-retryable, model calls heartbeat, and the run
+  continues as new when the server suggests it.
+- **`schema.Usage.Add`** sums the usage of several calls.
+- **Showcases.** `examples/showcase` holds three small applications that
+  combine several parts of galdor. Each runs offline on a scripted model,
+  or on a real model when `LLM_PROVIDER` is set:
+  - `incident-copilot`: an on-call agent with OKF runbooks, ops tools
+    over MCP, tool approvals in the terminal or through AG-UI, traces,
+    and an eval replayed in CI.
+  - `trip-planner`: two agents in two processes, joined over A2A, with
+    one trace across both.
+  - `diff-review`: a code review bot with Agent Skills, input and output
+    guardrails, and an eval with an LLM judge replayed in CI.
+
+  The replayed evals were recorded on live models: `gpt-6-luna` for
+  `incident-copilot` and `claude-haiku-5-5` for `diff-review`.
+
+### Changed
+- **Breaking for trace queries: telemetry follows the OpenTelemetry GenAI
+  semantic conventions (v1.45.0).** Span names, span kinds, attributes and
+  the recorded content are the ones the conventions define, so dashboards,
+  alerts and queries built on the previous names need updating. The
+  dashboard, `scry` and replay read runs recorded in either form.
+
+  | Before | Now |
+  |---|---|
+  | span `galdor.provider.generate`, `galdor.provider.stream` | `chat {model}`, kind `CLIENT` |
+  | span `galdor.tool.execute` | `execute_tool {tool}`, kind `INTERNAL` |
+  | span `galdor.graph.run` | `invoke_workflow`, or `invoke_agent {name}` with `AsAgent` |
+  | `gen_ai.system`, `galdor.provider.name` (adapter name) | `gen_ai.provider.name` (`anthropic`, `openai`, `gcp.gemini`, `aws.bedrock`, ...) |
+  | `gen_ai.prompt` (galdor JSON) | `gen_ai.input.messages` |
+  | `gen_ai.completion` (galdor JSON) | `gen_ai.output.messages` |
+  | `gen_ai.reasoning` | `reasoning` parts in `gen_ai.output.messages` |
+  | `gen_ai.request.tools` | `gen_ai.tool.definitions` |
+  | `gen_ai.request.tool_choice` | `galdor.request.tool_choice` |
+  | `gen_ai.response.finish_reasons` = galdor stop reason (string) | `gen_ai.response.finish_reasons` = `["stop"]`, `["length"]`, `["tool_call"]`, `["content_filter"]`; galdor's reason in `galdor.response.stop_reason` |
+  | `gen_ai.tool.input_size_bytes`, `output_size_bytes` | `galdor.tool.input_size_bytes`, `output_size_bytes` |
+
+  New on model-call spans: `gen_ai.operation.name`, `gen_ai.output.type`,
+  `gen_ai.response.id`, `gen_ai.request.max_tokens`, `temperature`,
+  `top_p`, `stop_sequences`, the cache and reasoning token counts
+  (`gen_ai.usage.cache_read.input_tokens`,
+  `gen_ai.usage.cache_write.input_tokens`,
+  `gen_ai.usage.reasoning.output_tokens`),
+  `gen_ai.response.time_to_first_chunk` on streams, and `error.type` on
+  failure. Tool spans add `gen_ai.tool.type`, `gen_ai.tool.description`,
+  `gen_ai.tool.call.id` and, with `WithCaptureContent`,
+  `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. The content
+  attributes use the conventions' message format; galdor adds the
+  properties it needs to rebuild a request exactly (signatures, cache
+  markers), so replay works from them. `WithCaptureReasoning` without
+  `WithCaptureContent` records only the reasoning, in
+  `gen_ai.output.messages`. The old span-name and attribute constants
+  remain, marked deprecated, for code that reads older runs.
+- **`providers/anthropic`: reasoning follows the model.** Claude 4.6 and
+  later, and model IDs the adapter doesn't recognize, now get adaptive
+  thinking: `Reasoning.Effort` is sent as `output_config.effort` and the
+  reasoning comes back summarized. Claude Opus, Sonnet and Haiku 5.5
+  rejected the previous `budget_tokens` request with a 400. Haiku 4.5,
+  Opus 4.5 and older models keep the thinking budget.
+- **`providers/anthropic`: structured output and forced tool choice on
+  models that reject a forced tool.** Claude Opus and Sonnet 5.5 and
+  later, and Fable and Mythos 5.1 and later, answer a forced
+  `tool_choice` with a 400. On them a JSON-schema `ResponseFormat` is now
+  sent as `output_config.format` (and can be combined with tools and
+  reasoning), and `ToolChoiceRequired` is sent as `auto`.
+- **`providers/bedrock`: reasoning and forced tool choice follow the
+  model, as in `providers/anthropic`.** Claude 4.6 and later on Bedrock
+  now get adaptive thinking through `additionalModelRequestFields`
+  (`thinking` and `output_config.effort`) instead of a thinking budget,
+  which Claude 4.7 and later reject. Other model IDs keep
+  `reasoning_config`. On Claude Opus and Sonnet 5.5 and later, and Fable
+  and Mythos 5.1 and later, `ToolChoiceRequired` is sent as `auto`.
+- **`providers/google`: `Reasoning.Effort` is sent as `thinkingLevel`**,
+  the thinking control for Gemini 3 and later, which have no other way to
+  set the depth. `Reasoning.Budget` still maps to `thinkingBudget` when no
+  effort is set.
+- **Dependencies updated.** OpenTelemetry v1.48.0, `modernc.org/sqlite`
+  v1.64.0, AWS SDK for Go v2 v1.49.1 (`bedrockruntime` v1.65.0,
+  `s3vectors` v1.20.0), `pgx` v5.13.0.
+- **Examples no longer use retired models.** Claude 3.5 Haiku was retired;
+  docs and the Bedrock integration test default now use Claude Haiku 4.5
+  (`claude-haiku-4-5`, or the `global.` inference profile on Bedrock).
+  Gemini 2.5 Flash and Flash-Lite are no longer available to new AI Studio
+  projects; the Gemini docs and integration suite now use
+  `gemini-3.8-flash` and `gemini-3.5-flash-lite`. GPT-4o and GPT-4o mini
+  shut down on 2027-01-14; the OpenAI docs and integration suite now use
+  `gpt-4.1-mini`.
+- **`pkg/mcp` speaks MCP 2026-07-28 by default.** `ProtocolVersion` is
+  now `"2026-07-28"`; requests carry `_meta` unless `Initialize` fell
+  back to the handshake with an older server. A call to a tool the
+  server does not have is answered with `-32602` instead of `-32601`.
+  `ClientInfo` and `ServerInfo` are aliases of the new `Implementation`
+  type, which adds `Title`, `Description`, `WebsiteURL` and `Icons`.
+  Tools from `Client.AsRegistry` return a tool's structured content when
+  it has one, instead of its text wrapped as `{"text": ...}`. The
+  Streamable HTTP server no longer rejects two in-flight requests with
+  the same id with 409: both are served. The HTTP+SSE transport is
+  deprecated by the specification; its constructors remain for peers
+  that speak nothing newer.
+- **`pkg/a2a` speaks A2A 1.0.** The server still answers `tasks/send` and
+  `tasks/get` in the earlier wire format and serves the card at
+  `/.well-known/agent.json`, so earlier clients keep working; the client
+  speaks only 1.0, so upgrade servers first. For code on the earlier API:
+  - The `Task*` state and `Role*` constants hold the 1.0 values, such as
+    `"TASK_STATE_COMPLETED"` and `"ROLE_USER"`.
+  - `WithTaskID` only continues an existing task: the agent assigns the
+    ids of new tasks, and an unknown id is answered with `-32001`. A
+    message to a finished task is answered with `-32004` instead of
+    `-32002`, and one that names another context than its task's with
+    `-32602`.
+  - A handler that panics fails its task instead of crashing the server.
+  - The card is published with defaults for the fields 1.0 requires and
+    `pushNotifications: false`, and is cached for five minutes with an
+    `ETag` instead of `no-store`.
+- **`memory/okf` implements OKF v0.3.** Bundles are read, written and
+  validated by the v0.3 rules:
+  - Frontmatter is parsed as YAML, so nested mappings (`generated: { by,
+    at }`, a list of `sources`) are read, and a block that does not parse
+    or repeats a key is reported instead of half-read.
+  - A `.md` file without frontmatter or without `type` is no longer a
+    concept: it is skipped and listed in `Bundle.Skipped`. Other files are
+    listed in `Bundle.Assets`, dot-paths are ignored, and `Load` and
+    `LoadBundle` do not follow symbolic links out of the bundle root.
+  - The typed concepts are in `Bundle.All`; `Bundle.Lookup` returns one
+    and `MarshalConcept` renders one. `Bundle.Concepts`, `Bundle.Concept`
+    and `Marshal` keep their `memory.Document` forms, and `WriteBundle`
+    writes back the documents changed or added in `Bundle.Concepts`.
+  - Links and path fields resolve from the file's directory unless they
+    start with `/`. Path fields that name a concept (`resource`,
+    `sources[].resource`, `computation`, `executor.resource`,
+    `attester.resource`, `superseded_by`) are graph edges. A link refers
+    to a concept only when it names the concept's file; `metrics/mrr`
+    without `.md` no longer does. Bundles that declare `okf_version` 0.2
+    or earlier, or none, also resolve bare path fields from the root.
+  - A scalar `tags` value is one tag; it is no longer split at commas.
+    `MetaTags` and `MetaOutlinks` are joined with `okf.ListSep` (a
+    newline); split them with `okf.SplitList`.
+  - `MetaGeneratedAt` holds `generated.at` or, when it is absent, a
+    legacy `timestamp`; `MetaTimestamp` is now the same key.
+    `FilterSince` and `FilterUntil` compare instants on that value and
+    reject a bound that is not a timestamp. New metadata keys:
+    `MetaGeneratedBy`, `MetaStatus`, `MetaTrust`, `MetaStaleAfter`,
+    `MetaSupersededBy`. `MetaExtraPrefix` now carries only scalar
+    extension keys; the full values are in `Concept.Extensions`.
+  - Citations are footnotes keyed to `sources[].id`: `Citation` has
+    `Label` and `Source`. `ParseLegacyCitations` reads a v0.1
+    `# Citations` list, the fallback when a concept has no footnotes.
+  - `Marshal` keeps a concept's frontmatter as written and rewrites only
+    the keys that changed, so an untouched concept is written back byte
+    for byte. `WriteBundle` keeps the root `index.md` frontmatter.
+  - `Validate` follows the v0.3 conformance rules and reports each
+    finding with a `Code` and `Line`, using the reference validator's
+    codes; `Problem.Where` is the file path (`metrics/mrr.md`). A missing `type` or frontmatter block is a warning (the file
+    is not a concept) instead of an error; missing `description` and
+    `timestamp` are no longer reported. `ValidateAt` takes the time used
+    for `stale_after`, and `SeverityInfo` is new.
+- **`memory/s3vectors`: `Config.Dim` must be at most 4096**, the largest
+  dimension an S3 Vectors index accepts. `Open` now rejects larger values
+  up front instead of failing at index creation.
+
+### Deprecated
+- **`pkg/a2a`:** the `TaskSubmitted`, `TaskWorking`, `TaskInputRequired`,
+  `TaskCompleted`, `TaskFailed` and `TaskCanceled` constants (use
+  `TaskState*`), `Task.SessionID` (use `ContextID`), `WithSessionID` (use
+  `WithContextID`), `Part.Type` (use `Kind`), `AgentCard.URL` (use
+  `SupportedInterfaces`), `ErrCodeInvalidTaskState`, `MethodTasksSend` and
+  `MethodTasksGet`.
+- **`memory/okf`:** `Bundle.Concepts` (use `All` or `Documents`),
+  `Bundle.Concept` (use `Lookup`), `Marshal` (use `MarshalConcept`),
+  `MetaTimestamp` (use `MetaGeneratedAt`) and `ParseCitations` (use
+  `ParseLegacyCitations`).
+- **`pkg/mcp`:** the HTTP+SSE transport, deprecated by the specification.
+
+### Fixed
+- **LLM judges work on models that think before they answer.**
+  `eval.LLMJudge` and `guardrail.LLMJudge` capped the judge's output at
+  32 and 16 tokens. Models that reason by default spend those tokens
+  thinking, so the reply came back empty: every eval case scored 0, and
+  every guarded message was blocked. The default cap is now 2048 for
+  both. A judge that still runs out of tokens before it answers is
+  reported as such, naming `MaxTokens`: a scorer error in `eval`, and
+  `ErrEvalFailed` in `guardrail`, not a block.
+- **`providers/anthropic`: thinking blocks survive the round trip.** A
+  signed thinking block with empty text — what current Claude models
+  return by default, including when they think without being asked — was
+  dropped from the response, so the next turn of a tool loop went out
+  without it. In streams, several thinking blocks in one turn were merged
+  into one part with their signatures concatenated, which the API rejects
+  on the next turn, and `redacted_thinking` blocks were lost. Each block
+  now stays a separate part with its own signature. A block with empty
+  text is also sent back with its empty `thinking` field, which the API
+  requires: without it, the second turn of any tool loop on these models
+  failed with `thinking: Field required`.
+- **`providers/bedrock`: reasoning blocks survive the round trip.** A
+  signed reasoning block with empty text was dropped, several streamed
+  blocks were merged into one with their signatures concatenated, and
+  encrypted (redacted) reasoning was lost. Each block now stays a separate
+  part with its own signature, and redacted reasoning is kept and sent
+  back.
+- **The dashboard's step view shows streamed model calls.** It listed only
+  `Generate` calls; `Stream` calls were left out of each step.
+- **`providers/google`: tools and structured output work with
+  struct-derived schemas.** The schemas galdor builds from Go structs
+  carry `additionalProperties`, which Gemini's `parameters` and
+  `responseSchema` fields reject, so any typed tool or JSON-schema
+  `ResponseFormat` failed with a 400. Schemas are now sent as
+  `parametersJsonSchema` and `responseJsonSchema`, which take JSON Schema
+  as is.
+- **`providers/google`: a turn that calls tools reports
+  `StopReasonToolUse`.** Gemini ends it with `STOP`, which was reported
+  as `StopReasonEndTurn`.
+- **`provider.CollectStream` keeps `redacted_thinking` parts** from the
+  terminal event, as it already did for thinking parts.
+- **`providers/openai`: a bad API key is reported as `ErrAuth` again.**
+  OpenAI answers an invalid key with HTTP 401 and a body whose type is the
+  generic `invalid_request_error` (code `invalid_api_key`). The body type
+  overrode the status, so `errors.Is(err, provider.ErrAuth)` was false and
+  the error read as an invalid request. The error code is now checked
+  before the type, and a generic body type no longer downgrades a 401, 403
+  or 429.
 
 ## [1.8.0] - 2026-09-29
 
@@ -1277,10 +1658,19 @@ First tagged release. Delivers Phases 0–10 of the roadmap, including:
 
 See [ROADMAP.md](ROADMAP.md) for the full surface delivered.
 
-[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/YasserCR/galdor/compare/v1.8.0...v1.9.0
+[1.8.0]: https://github.com/YasserCR/galdor/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/YasserCR/galdor/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/YasserCR/galdor/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/YasserCR/galdor/compare/v1.4.1...v1.5.0
+[1.4.1]: https://github.com/YasserCR/galdor/compare/v1.4.0...v1.4.1
+[1.4.0]: https://github.com/YasserCR/galdor/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/YasserCR/galdor/compare/v1.2.2...v1.3.0
+[1.2.2]: https://github.com/YasserCR/galdor/compare/v1.2.1...v1.2.2
+[1.2.1]: https://github.com/YasserCR/galdor/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/YasserCR/galdor/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/YasserCR/galdor/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/YasserCR/galdor/compare/v0.15.1...v1.0.0
 [0.15.1]: https://github.com/YasserCR/galdor/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/YasserCR/galdor/compare/v0.14.0...v0.15.0

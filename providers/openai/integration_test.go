@@ -46,7 +46,7 @@ func newIntegrationProvider(t *testing.T) (*Provider, string) {
 	}
 	model := os.Getenv("OPENAI_MODEL")
 	if model == "" {
-		model = "gpt-4o-mini"
+		model = "gpt-4.1-mini"
 	}
 	return p, model
 }
@@ -142,7 +142,7 @@ func TestIntegration_AuthFailure(t *testing.T) {
 
 	model := os.Getenv("OPENAI_MODEL")
 	if model == "" {
-		model = "gpt-4o-mini"
+		model = "gpt-4.1-mini"
 	}
 	_, err = p.Generate(ctx, provider.Request{
 		Model:     model,

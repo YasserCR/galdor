@@ -10,7 +10,7 @@ This project adheres to the [Contributor Covenant 2.1](CODE_OF_CONDUCT.md). By p
 
 Requirements:
 
-- Go **1.25+** (no CGO required; the floor was bumped from 1.22 in ADR-003)
+- Go **1.26+** (no CGO required)
 - `golangci-lint` (matched to the version pinned in CI)
 - `git`
 

@@ -73,23 +73,25 @@ const (
 
 // ReasoningConfig requests the model's native reasoning / extended
 // thinking. Providers express reasoning differently — some take a token
-// budget (Gemini, Anthropic, Bedrock), others an effort level (OpenAI
-// o-series) — so this carries both; each adapter uses what it supports
-// and ignores the rest. The resulting reasoning is surfaced as
-// schema.ContentTypeThinking parts on the response message.
+// budget (Gemini 2.5, Bedrock, Claude models before 4.6), others an effort
+// level (OpenAI reasoning models, Claude 4.6 and later) — so this carries
+// both; each adapter uses what the target model supports and ignores the
+// rest. The resulting reasoning is surfaced as schema.ContentTypeThinking
+// parts on the response message.
 type ReasoningConfig struct {
 	// Enabled turns native reasoning on. A zero-value ReasoningConfig
 	// (Enabled false) is treated as "off", same as a nil *ReasoningConfig.
 	Enabled bool
 
-	// Budget caps the reasoning tokens for budget-based providers
-	// (Gemini, Anthropic, Bedrock). 0 means "use the provider default".
-	// Ignored by effort-based providers.
+	// Budget caps the reasoning tokens for budget-based models (Gemini
+	// 2.5, Bedrock, Claude models before 4.6). 0 means "use the provider
+	// default". Ignored by effort-based models.
 	Budget int
 
-	// Effort selects a reasoning intensity for effort-based providers
-	// (OpenAI o-series). Empty means "use the provider default".
-	// Ignored by budget-based providers.
+	// Effort selects a reasoning intensity for effort-based models
+	// (OpenAI reasoning models, Claude 4.6 and later). Empty means "use
+	// the provider default". Ignored by budget-based models. Not every
+	// model accepts every level; the provider rejects one it doesn't.
 	Effort ReasoningEffort
 }
 
@@ -101,6 +103,8 @@ const (
 	ReasoningEffortLow    ReasoningEffort = "low"
 	ReasoningEffortMedium ReasoningEffort = "medium"
 	ReasoningEffortHigh   ReasoningEffort = "high"
+	ReasoningEffortXHigh  ReasoningEffort = "xhigh"
+	ReasoningEffortMax    ReasoningEffort = "max"
 )
 
 // ResponseFormat describes a desired output shape.
@@ -111,14 +115,17 @@ const (
 // object without a schema constraint.
 //
 // Provider notes:
-//   - On Anthropic, a JSONSchema request is expressed as a single forced
-//     tool, so it REPLACES any Tools/ToolChoice on the same request — set
-//     one or the other, not both. The structured JSON is surfaced as the
-//     message text by Generate; on Stream the raw tool-call deltas are
-//     what arrives, so prefer Generate (or GenerateStructured) for
-//     schema-bound output there. Combining with Reasoning.Enabled is
-//     rejected by the Anthropic API (extended thinking is incompatible
-//     with a forced tool choice).
+//   - On Anthropic models that reject a forced tool choice (Claude Opus
+//     and Sonnet 5.5+, Fable and Mythos 5.1+), JSONSchema is sent natively:
+//     the JSON arrives as ordinary text in Generate and Stream, and Tools
+//     and Reasoning can be combined with it. On other Anthropic models it
+//     is expressed as a single forced tool, so it REPLACES any
+//     Tools/ToolChoice on the same request — set one or the other, not
+//     both. The structured JSON is surfaced as the message text by
+//     Generate; on Stream the raw tool-call deltas are what arrives, so
+//     prefer Generate (or GenerateStructured) for schema-bound output
+//     there. Combining it with Reasoning.Enabled is rejected on models
+//     that take a thinking budget (Claude Haiku 4.5, Opus 4.5 and older).
 //   - OpenAI and Google support JSONSchema natively in both Generate and
 //     Stream (the JSON arrives as ordinary text content).
 type ResponseFormat struct {

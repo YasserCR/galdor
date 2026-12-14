@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net/http"
 
 	"github.com/YasserCR/galdor/pkg/provider"
 )
@@ -14,6 +13,9 @@ import (
 func (p *Provider) Generate(ctx context.Context, req provider.Request) (*provider.Response, error) {
 	if err := p.Capabilities().ValidateRequest(req); err != nil {
 		return nil, err
+	}
+	if p.api == APIResponses {
+		return p.generateResponses(ctx, req)
 	}
 	wire, err := buildRequestFor(req, false, p.completionTokens())
 	if err != nil {
@@ -24,7 +26,7 @@ func (p *Provider) Generate(ctx context.Context, req provider.Request) (*provide
 		return nil, err
 	}
 
-	httpReq, err := p.newRequest(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(body))
+	httpReq, err := p.newRequest(ctx, "/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

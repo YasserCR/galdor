@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,9 +19,14 @@ import (
 // usable; call NewClient.
 //
 // A Client multiplexes outstanding requests over the transport: many
-// Initialize / List / Call calls can be in flight concurrently. Each
-// request gets a unique numeric id; the dispatcher routes the
-// matching reply back to the awaiting goroutine.
+// List / Call calls can be in flight concurrently. Each request gets a
+// unique numeric id; the dispatcher routes the matching reply back to
+// the awaiting goroutine.
+//
+// By default every request uses the stateless revision (ProtocolVersion)
+// and carries its version, client identity and capabilities in _meta.
+// Call Initialize first to detect a server of a handshake-based revision
+// and fall back to it.
 type Client struct {
 	t        Transport
 	clientID atomic.Int64
@@ -31,20 +38,21 @@ type Client struct {
 
 	info        ClientInfo
 	callTimeout time.Duration
-	// srvMu guards the server-reported fields below: they're written once by
-	// Initialize and read by the accessors, potentially from another
-	// goroutine, so the access must be synchronized.
-	srvMu     sync.RWMutex
-	serverCap Capabilities
-	serverInf ServerInfo
-	serverVer string // protocol version reported by the server
+
+	// srvMu guards the negotiated state below: written by Initialize,
+	// read by every request and the accessors, possibly concurrently.
+	srvMu        sync.RWMutex
+	version      string // protocol version in use
+	legacy       bool   // true after an initialize handshake
+	serverCap    Capabilities
+	serverInf    ServerInfo
+	instructions string
 }
 
 // ClientOption configures NewClient.
 type ClientOption func(*Client)
 
-// WithClientInfo overrides the default name/version reported during
-// the initialize handshake.
+// WithClientInfo overrides the default name/version sent to the server.
 func WithClientInfo(info ClientInfo) ClientOption {
 	return func(c *Client) { c.info = info }
 }
@@ -60,8 +68,21 @@ func WithCallTimeout(d time.Duration) ClientOption {
 // defaultCallTimeout bounds a call whose context has no deadline of its own.
 const defaultCallTimeout = 30 * time.Second
 
+// probeTimeout bounds the server/discover probe Initialize sends: a
+// server of a handshake-based revision may never answer it.
+const probeTimeout = 5 * time.Second
+
+// maxListPages bounds how many pages ListTools follows, so a server that
+// keeps returning cursors cannot loop the client forever.
+const maxListPages = 100
+
+// ErrInputRequired is returned when a server answers a tool call with a
+// request for more input (elicitation, sampling or roots), which this
+// client does not provide.
+var ErrInputRequired = errors.New("mcp: server requires client input, which this client does not provide")
+
 // NewClient constructs a Client over t. It does NOT block on the
-// transport; call Initialize to perform the handshake.
+// transport.
 //
 // The Client starts a goroutine that pumps incoming frames into the
 // pending-request map. The goroutine exits when Close is called or
@@ -72,6 +93,7 @@ func NewClient(t Transport, opts ...ClientOption) *Client {
 		closed:      make(chan struct{}),
 		info:        ClientInfo{Name: "galdor", Version: "0"},
 		callTimeout: defaultCallTimeout,
+		version:     ProtocolVersion,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -92,67 +114,297 @@ func (c *Client) Close() error {
 	return err
 }
 
-// Initialize performs the MCP handshake: sends an `initialize`
-// request, awaits the response, and sends the `notifications/initialized`
-// follow-up the spec requires.
+// Initialize finds out which protocol revision the server speaks and
+// what it offers. It sends server/discover; a server of the stateless
+// revision answers it, and the Client keeps using that revision (or the
+// newest one both sides support). A server that answers with anything
+// else, or not at all within a few seconds, is taken to be of a
+// handshake-based revision: the Client then performs the initialize
+// handshake and uses the revision negotiated there for every later
+// request.
+//
+// Calling Initialize is optional against a server known to speak the
+// stateless revision.
 func (c *Client) Initialize(ctx context.Context) error {
+	version, err := c.discover(ctx, ProtocolVersion)
+	if err == nil {
+		if isModernVersion(version) {
+			return nil
+		}
+		// The server is modern but shares only a handshake-based revision.
+		return c.initializeLegacy(ctx, version)
+	}
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case ErrCodeUnsupportedVersion:
+			var data unsupportedVersionData
+			_ = json.Unmarshal(rpcErr.Data, &data)
+			v := pickVersion(data.Supported)
+			switch {
+			case v == "":
+				return fmt.Errorf("mcp: server supports protocol versions %v, none of which this client speaks", data.Supported)
+			case isModernVersion(v):
+				_, derr := c.discover(ctx, v)
+				return derr
+			default:
+				return c.initializeLegacy(ctx, v)
+			}
+		case ErrCodeHeaderMismatch, ErrCodeMissingClientCapability:
+			// A modern server rejecting the probe itself: do not fall back.
+			return err
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	select {
+	case <-c.closed:
+		return err
+	default:
+	}
+	return c.initializeLegacy(ctx, LegacyProtocolVersion)
+}
+
+// pickVersion returns the newest version in supported that this client
+// speaks, or "".
+func pickVersion(supported []string) string {
+	for _, v := range SupportedProtocolVersions() {
+		if slices.Contains(supported, v) {
+			return v
+		}
+	}
+	return ""
+}
+
+// discover sends server/discover declaring version and records the
+// result. It returns the version the Client will use.
+func (c *Client) discover(ctx context.Context, version string) (string, error) {
+	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	var out struct {
+		resultFields
+		SupportedVersions []string     `json:"supportedVersions"`
+		Capabilities      Capabilities `json:"capabilities"`
+		Instructions      string       `json:"instructions"`
+	}
+	params := requestParams{Meta: c.requestMeta(version)}
+	if err := c.callRaw(pctx, MethodDiscover, params, &out); err != nil {
+		return "", err
+	}
+	if err := checkResultType(out.ResultType); err != nil {
+		return "", err
+	}
+	if len(out.SupportedVersions) == 0 {
+		return "", errors.New("mcp: server/discover result lists no supported versions")
+	}
+	use := version
+	if !slices.Contains(out.SupportedVersions, version) {
+		use = pickVersion(out.SupportedVersions)
+		if use == "" {
+			return "", fmt.Errorf("mcp: server supports protocol versions %v, none of which this client speaks", out.SupportedVersions)
+		}
+	}
+	c.srvMu.Lock()
+	c.version = use
+	c.legacy = false
+	c.serverCap = out.Capabilities
+	c.instructions = out.Instructions
+	if info, ok := serverInfoFrom(out.Meta); ok {
+		c.serverInf = info
+	}
+	c.srvMu.Unlock()
+	return use, nil
+}
+
+// initializeLegacy performs the initialize handshake of a
+// handshake-based revision, requesting version.
+func (c *Client) initializeLegacy(ctx context.Context, version string) error {
 	params := initializeParams{
-		ProtocolVersion: ProtocolVersion,
-		Capabilities:    Capabilities{Tools: &ToolsCapability{}},
+		ProtocolVersion: version,
+		Capabilities:    Capabilities{},
 		ClientInfo:      c.info,
 	}
 	var out initializeResult
-	if err := c.call(ctx, MethodInitialize, params, &out); err != nil {
+	if err := c.callRaw(ctx, MethodInitialize, params, &out); err != nil {
 		return err
 	}
+	if !isLegacyVersion(out.ProtocolVersion) {
+		return fmt.Errorf("mcp: server negotiated protocol version %q, which this client does not speak", out.ProtocolVersion)
+	}
 	c.srvMu.Lock()
+	c.version = out.ProtocolVersion
+	c.legacy = true
 	c.serverCap = out.Capabilities
 	c.serverInf = out.ServerInfo
-	c.serverVer = out.ProtocolVersion
+	c.instructions = out.Instructions
 	c.srvMu.Unlock()
-	// Spec: clients MUST send `notifications/initialized` after a
-	// successful initialize.
+	if ht, ok := c.t.(*httpClientTransport); ok {
+		ht.setLegacyVersion(out.ProtocolVersion)
+	}
+	// Clients MUST send notifications/initialized after initialize.
 	return c.notify(ctx, MethodInitialized, struct{}{})
 }
 
-// ServerInfo returns the name/version the server reported during
-// initialize. Empty before Initialize completes.
+// serverInfoFrom reads the server identity from a result's _meta.
+func serverInfoFrom(meta map[string]any) (ServerInfo, bool) {
+	raw, ok := meta[metaServerInfo]
+	if !ok {
+		return ServerInfo{}, false
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return ServerInfo{}, false
+	}
+	var info ServerInfo
+	if json.Unmarshal(b, &info) != nil {
+		return ServerInfo{}, false
+	}
+	return info, true
+}
+
+// checkResultType rejects results the client cannot use. An absent
+// resultType comes from a server of an earlier revision and means
+// complete.
+func checkResultType(rt string) error {
+	switch rt {
+	case "", resultComplete:
+		return nil
+	case resultInputRequired:
+		return ErrInputRequired
+	default:
+		return fmt.Errorf("mcp: unknown result type %q", rt)
+	}
+}
+
+// ServerInfo returns the server's identity, as reported by
+// server/discover, initialize, or the latest result that carried it.
 func (c *Client) ServerInfo() ServerInfo {
 	c.srvMu.RLock()
 	defer c.srvMu.RUnlock()
 	return c.serverInf
 }
 
-// ProtocolVersion returns the protocol version the server reported in
-// its initialize response. Empty before Initialize completes.
+// ServerCapabilities returns the capabilities the server reported from
+// server/discover or initialize. Empty before Initialize.
+func (c *Client) ServerCapabilities() Capabilities {
+	c.srvMu.RLock()
+	defer c.srvMu.RUnlock()
+	return c.serverCap
+}
+
+// Instructions returns the server's guidance about itself and its tools,
+// as reported by server/discover or initialize.
+func (c *Client) Instructions() string {
+	c.srvMu.RLock()
+	defer c.srvMu.RUnlock()
+	return c.instructions
+}
+
+// ProtocolVersion returns the protocol version the Client uses for its
+// requests: ProtocolVersion until Initialize negotiates another.
 func (c *Client) ProtocolVersion() string {
 	c.srvMu.RLock()
 	defer c.srvMu.RUnlock()
-	return c.serverVer
+	return c.version
 }
 
-// ListTools fetches the tool catalog from the server.
+// requestMeta returns the _meta a stateless-revision request carries.
+func (c *Client) requestMeta(version string) map[string]any {
+	return map[string]any{
+		metaProtocolVersion:    version,
+		metaClientInfo:         c.info,
+		metaClientCapabilities: map[string]any{},
+	}
+}
+
+// meta returns the _meta for the next request: nil after a legacy
+// handshake.
+func (c *Client) meta() map[string]any {
+	c.srvMu.RLock()
+	version, legacy := c.version, c.legacy
+	c.srvMu.RUnlock()
+	if legacy {
+		return nil
+	}
+	return c.requestMeta(version)
+}
+
+// noteServerInfo records the server identity carried by a result.
+func (c *Client) noteServerInfo(meta map[string]any) {
+	if info, ok := serverInfoFrom(meta); ok {
+		c.srvMu.Lock()
+		c.serverInf = info
+		c.srvMu.Unlock()
+	}
+}
+
+// ListTools fetches the tool catalog from the server, following
+// pagination cursors.
 func (c *Client) ListTools(ctx context.Context) ([]ToolDef, error) {
-	var out toolsListResult
-	if err := c.call(ctx, MethodToolsList, struct{}{}, &out); err != nil {
+	var all []ToolDef
+	cursor := ""
+	seen := map[string]bool{}
+	for range maxListPages {
+		var out toolsListResult
+		params := toolsListParams{requestParams: requestParams{Meta: c.meta()}, Cursor: cursor}
+		if err := c.callRaw(ctx, MethodToolsList, params, &out); err != nil {
+			return nil, err
+		}
+		if err := checkResultType(out.ResultType); err != nil {
+			return nil, err
+		}
+		c.noteServerInfo(out.Meta)
+		all = append(all, out.Tools...)
+		if out.NextCursor == "" {
+			return all, nil
+		}
+		if seen[out.NextCursor] {
+			return nil, fmt.Errorf("mcp: tools/list returned cursor %q twice", out.NextCursor)
+		}
+		seen[out.NextCursor] = true
+		cursor = out.NextCursor
+	}
+	return nil, fmt.Errorf("mcp: tools/list did not finish within %d pages", maxListPages)
+}
+
+// CallToolResult invokes a remote tool and returns its full result. A
+// tool that ran and failed is not an error here: the result has IsError
+// set and its content describes the failure.
+func (c *Client) CallToolResult(ctx context.Context, name string, args json.RawMessage) (*ToolResult, error) {
+	params := toolsCallParams{requestParams: requestParams{Meta: c.meta()}, Name: name, Arguments: args}
+	var out toolsCallResult
+	if err := c.callRaw(ctx, MethodToolsCall, params, &out); err != nil {
 		return nil, err
 	}
-	return out.Tools, nil
+	if err := checkResultType(out.ResultType); err != nil {
+		return nil, err
+	}
+	c.noteServerInfo(out.Meta)
+	return &ToolResult{
+		Content:           out.Content,
+		StructuredContent: out.StructuredContent,
+		IsError:           out.IsError,
+		Meta:              out.Meta,
+	}, nil
 }
 
 // CallTool invokes a remote tool with the given JSON arguments and
-// returns the concatenated text content of the reply.
+// returns the text content of the reply, or its structured content when
+// the reply has no text.
 //
 // When the server marks the result as `isError`, the text content is
 // returned as the error message so callers see what went wrong.
 func (c *Client) CallTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
-	params := toolsCallParams{Name: name, Arguments: args}
-	var out toolsCallResult
-	if err := c.call(ctx, MethodToolsCall, params, &out); err != nil {
+	res, err := c.CallToolResult(ctx, name, args)
+	if err != nil {
 		return "", err
 	}
-	text := concatText(out.Content)
-	if out.IsError {
+	text := res.Text()
+	if text == "" && len(res.StructuredContent) > 0 {
+		text = string(res.StructuredContent)
+	}
+	if res.IsError {
 		if text == "" {
 			text = "(server returned isError with no text content)"
 		}
@@ -165,7 +417,7 @@ func (c *Client) CallTool(ctx context.Context, name string, args json.RawMessage
 // galdor tool.AnyTool and returns a Registry holding them. The
 // caller can pass that Registry straight to pkg/agent.Config.Tools.
 //
-// Each adapter tool's ExecuteJSON proxies to CallTool, so invocations
+// Each adapter tool's ExecuteJSON proxies to the server, so invocations
 // flow over the transport transparently.
 func (c *Client) AsRegistry(ctx context.Context) (*tool.Registry, error) {
 	defs, err := c.ListTools(ctx)
@@ -201,51 +453,46 @@ type mcpTool struct {
 func (t *mcpTool) Name() string               { return t.name }
 func (t *mcpTool) Description() string        { return t.description }
 func (t *mcpTool) Schema() *jsonschema.Schema { return t.schema }
+
+// ExecuteJSON calls the remote tool. It returns the tool's structured
+// content when there is any, and otherwise its text wrapped as
+// {"text": ...} so downstream consumers always get valid JSON.
 func (t *mcpTool) ExecuteJSON(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
-	text, err := t.client.CallTool(ctx, t.name, input)
-	if err != nil {
-		// Return the error verbatim — the executor will surface it
-		// as a tool-result error message to the model.
-		return nil, err
-	}
-	// MCP tool results are free-form text; we wrap them in a JSON
-	// object so downstream consumers always get valid JSON.
-	out, err := json.Marshal(map[string]string{"text": text})
+	res, err := t.client.CallToolResult(ctx, t.name, input)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	text := res.Text()
+	if res.IsError {
+		if text == "" {
+			text = "(server returned isError with no text content)"
+		}
+		return nil, fmt.Errorf("mcp: tool %q returned error: %s", t.name, text)
+	}
+	if len(res.StructuredContent) > 0 {
+		return res.StructuredContent, nil
+	}
+	return json.Marshal(map[string]string{"text": text})
 }
 
-// concatText joins all "text" parts into a single string.
+// concatText joins all "text" parts with newlines.
 func concatText(parts []ContentPart) string {
-	switch len(parts) {
-	case 0:
-		return ""
-	case 1:
-		if parts[0].Type == "text" {
-			return parts[0].Text
+	var texts []string
+	for _, p := range parts {
+		if p.Type == "text" && p.Text != "" {
+			texts = append(texts, p.Text)
 		}
-		return ""
 	}
-	var out string
-	for i, p := range parts {
-		if p.Type != "text" {
-			continue
-		}
-		if i > 0 && out != "" {
-			out += "\n"
-		}
-		out += p.Text
-	}
-	return out
+	return strings.Join(texts, "\n")
 }
 
 // ----------- request plumbing -----------
 
-// call sends a request and blocks until the matching reply arrives
-// or ctx is cancelled.
-func (c *Client) call(ctx context.Context, method string, params, out any) error {
+// callRaw sends a request and blocks until the matching reply arrives
+// or ctx is cancelled. On cancellation over a transport other than
+// Streamable HTTP, it tells the server with notifications/cancelled;
+// over HTTP, abandoning the request is the cancellation.
+func (c *Client) callRaw(ctx context.Context, method string, params, out any) error {
 	// Apply the default timeout when the caller's ctx has no deadline, so a
 	// stalled server can't block the call forever.
 	if c.callTimeout > 0 {
@@ -276,6 +523,12 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 	}
 	select {
 	case <-ctx.Done():
+		if _, isHTTP := c.t.(*httpClientTransport); !isHTTP {
+			// Best effort, on a fresh context: ours is already done.
+			nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			_ = c.notify(nctx, MethodCancelled, cancelledParams{RequestID: idBytes, Reason: ctx.Err().Error()})
+			cancel()
+		}
 		return ctx.Err()
 	case <-c.closed:
 		if e, ok := c.recvErr.Load().(error); ok && e != nil {
@@ -307,9 +560,7 @@ func (c *Client) notify(ctx context.Context, method string, params any) error {
 }
 
 // dispatchLoop pumps incoming frames into the pending-request map.
-// Notifications and orphan replies are dropped silently — Session B
-// only models a request/reply client; future revisions can add
-// notification handlers here.
+// Notifications and orphan replies are dropped.
 func (c *Client) dispatchLoop() {
 	for {
 		select {
@@ -334,8 +585,7 @@ func (c *Client) dispatchLoop() {
 			// notification, never a reply to one of our calls. Routing it
 			// to pending would mis-correlate it: both sides number ids
 			// from 1, so a server ping with id 1 would be handed to our
-			// pending request 1 and consumed as its (empty) result. We
-			// don't service server requests yet, so drop it.
+			// pending request 1 and consumed as its (empty) result.
 			continue
 		}
 		if len(msg.ID) == 0 {

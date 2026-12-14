@@ -1,0 +1,29 @@
+diff --git a/store/users.go b/store/users.go
+--- a/store/users.go
++++ b/store/users.go
+@@ -29,6 +29,25 @@
+ 	return &u, nil
+ }
+ 
++// SearchUsers returns the users whose name starts with prefix.
++func (s *Store) SearchUsers(ctx context.Context, prefix string) ([]User, error) {
++	query := fmt.Sprintf("SELECT id, name, email FROM users WHERE name LIKE '%s%%'", prefix)
++	rows, err := s.db.QueryContext(ctx, query)
++	if err != nil {
++		return nil, fmt.Errorf("search users: %w", err)
++	}
++	defer rows.Close()
++	var users []User
++	for rows.Next() {
++		var u User
++		if err := rows.Scan(&u.ID, &u.Name, &u.Email); err != nil {
++			return nil, fmt.Errorf("search users: %w", err)
++		}
++		users = append(users, u)
++	}
++	return users, rows.Err()
++}
++
+ // DeleteUser removes a user.
+ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
+ 	_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id)

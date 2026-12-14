@@ -4,18 +4,19 @@ import (
 	"context"
 	"sort"
 
-	"github.com/YasserCR/galdor/pkg/memory"
 	"github.com/YasserCR/galdor/pkg/tool"
 )
 
-// Directory hierarchy (§3). A concept id like "references/metrics/mrr"
-// encodes its place in a tree; these methods expose that tree so a consumer
-// can navigate parent/child instead of only querying a flat set. All dir
-// arguments are bundle-relative and normalized ("", ".", "/" all mean root).
+// Directory hierarchy (§3). Only the directory tree defines parent/child
+// structure; links are relationships, not hierarchy (§6.1). A concept id
+// like "references/metrics/mrr" encodes its place in the tree; these
+// methods expose that tree so a consumer can navigate it instead of only
+// querying a flat set. All dir arguments are bundle-relative and normalized
+// ("", ".", "/" all mean root).
 
-// Concept returns the loaded document for a concept id, and whether it
-// exists in the bundle.
-func (b *Bundle) Concept(id string) (memory.Document, bool) {
+// Lookup returns the concept with the given id, and whether the bundle
+// has it.
+func (b *Bundle) Lookup(id string) (*Concept, bool) {
 	b.buildConceptIndex()
 	d, ok := b.conceptByID[id]
 	return d, ok
@@ -23,9 +24,9 @@ func (b *Bundle) Concept(id string) (memory.Document, bool) {
 
 func (b *Bundle) buildConceptIndex() {
 	b.conceptOnce.Do(func() {
-		b.conceptByID = make(map[string]memory.Document, len(b.Concepts))
-		for _, c := range b.Concepts {
-			b.conceptByID[c.Metadata[MetaConceptID]] = c
+		b.conceptByID = make(map[string]*Concept, len(b.All))
+		for _, c := range b.All {
+			b.conceptByID[c.ID] = c
 		}
 	})
 }
@@ -35,10 +36,9 @@ func (b *Bundle) buildConceptIndex() {
 func (b *Bundle) Children(dir string) []string {
 	dir = normalizeDir(dir)
 	var out []string
-	for _, c := range b.Concepts {
-		id := c.Metadata[MetaConceptID]
-		if dirOfID(id) == dir {
-			out = append(out, id)
+	for _, c := range b.All {
+		if dirOfID(c.ID) == dir {
+			out = append(out, c.ID)
 		}
 	}
 	sort.Strings(out)
@@ -76,8 +76,8 @@ func (b *Bundle) allDirs() map[string]bool {
 			d = dirOfID(d)
 		}
 	}
-	for _, c := range b.Concepts {
-		add(dirOfID(c.Metadata[MetaConceptID]))
+	for _, c := range b.All {
+		add(dirOfID(c.ID))
 	}
 	for d := range b.Indexes {
 		add(d)
@@ -100,6 +100,9 @@ type BrowseChild struct {
 	Title       string `json:"title"`
 	Type        string `json:"type,omitempty"`
 	Description string `json:"description,omitempty"`
+	// Status is the effective status (§5.4): draft, stable, deprecated,
+	// or an unknown value as written.
+	Status string `json:"status,omitempty"`
 }
 
 // BrowseOutput is what NewBrowseTool returns: the directory's index (real
@@ -109,7 +112,7 @@ type BrowseOutput struct {
 	Title       string `json:"title,omitempty"`
 	Description string `json:"description,omitempty"`
 	// Synthesized is true when no index.md exists for Dir and the index was
-	// generated on the fly (§6 progressive disclosure).
+	// generated on the fly (§8 progressive disclosure).
 	Synthesized bool          `json:"synthesized"`
 	Subdirs     []string      `json:"subdirs,omitempty"`
 	Concepts    []BrowseChild `json:"concepts,omitempty"`
@@ -138,10 +141,11 @@ func NewBrowseTool(b *Bundle) (tool.Tool[BrowseInput, BrowseOutput], error) {
 			}
 			for _, id := range b.Children(dir) {
 				child := BrowseChild{ConceptID: id, Title: lastSegment(id)}
-				if c, ok := b.Concept(id); ok {
-					child.Title = c.Metadata[MetaTitle]
-					child.Type = c.Metadata[MetaType]
-					child.Description = c.Metadata[MetaDesc]
+				if c, ok := b.Lookup(id); ok {
+					child.Title = c.DisplayTitle()
+					child.Type = c.Type
+					child.Description = c.Description
+					child.Status = c.EffectiveStatus()
 				}
 				out.Concepts = append(out.Concepts, child)
 			}

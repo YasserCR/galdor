@@ -7,7 +7,7 @@ Native OpenTelemetry. Embedded dashboard. One binary. No external SaaS. Apache 2
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/YasserCR/galdor.svg)](https://pkg.go.dev/github.com/YasserCR/galdor)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Go Version](https://img.shields.io/badge/Go-1.25%2B-00ADD8.svg)](https://go.dev)
+[![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8.svg)](https://go.dev)
 
 ---
 
@@ -212,6 +212,24 @@ final, _ := r.Resume(ctx, graph.RunOptions[TransferState]{
 
 Auditable, safe-by-construction approval flows. See [`examples/integration-approval-gate`](examples/integration-approval-gate/).
 
+A ReAct agent gets the same pause without a hand-built graph: set `agent.Config.NeedsApproval`, and the run stops before the selected tool calls until each has a decision in `State.Approvals`.
+
+### Skills, compaction, AG-UI and durable runs
+
+```go
+skills, _ := skill.Scan(".agents/skills")                  // Agent Skills (SKILL.md)
+reg, _ := tool.NewRegistry(append(myTools, skills.Tools()...)...)
+summarize, _ := compact.Summarize(compact.SummarizeConfig{  // stay inside the context window
+	Provider: p, Model: "claude-haiku-5-5", Threshold: 150_000,
+})
+cfg := agent.Config{Provider: p, Model: m, Tools: reg, Compact: summarize, TokenBudget: 500_000}
+
+h, _ := agui.NewHandler(agui.Config{Agent: cfg, System: []string{skills.Prompt()}})
+http.Handle("/agent", h)                                     // AG-UI 1.0 front ends
+```
+
+The same agent runs as a Temporal workflow with [`temporalagent`](docs/concepts/temporalagent.md): each model and tool call is an activity, so a long run survives restarts.
+
 ### Replay: paid-API → fixture → deterministic test
 
 ```go
@@ -346,6 +364,18 @@ final, err := r.InvokeWith(ctx, state, graph.RunOptions[State]{
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the full module map and [`docs/adr/`](docs/adr/) for design decisions.
 
 ---
+
+## Showcases
+
+Small applications that combine several parts of galdor. Each runs
+offline on a scripted model, runs on a real one when `LLM_PROVIDER` is
+set, and has its own README.
+
+| Showcase | What it combines |
+|---|---|
+| [`incident-copilot`](examples/showcase/incident-copilot/) | An on-call agent: OKF runbooks, ops tools over MCP, tool approvals in the terminal or through AG-UI, traces, and an eval replayed in CI. |
+| [`trip-planner`](examples/showcase/trip-planner/) | Two agents in two processes: a `council` supervisor delegates to a remote agent over A2A, and one trace spans both. |
+| [`diff-review`](examples/showcase/diff-review/) | A code review bot: Agent Skills loaded on demand, a guard that keeps credentials from the model, a guard that keeps findings on changed lines, and an eval with an LLM judge replayed in CI. |
 
 ## Complete examples
 

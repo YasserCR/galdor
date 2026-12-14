@@ -63,13 +63,17 @@ type Config struct {
 	Region string
 
 	// Dim is the embedding dimensionality (e.g. 1024 for Titan v2).
-	// Required. Must match the index when it already exists.
+	// Required, between 1 and 4096. Must match the index when it already
+	// exists.
 	Dim int
 
 	// Distance is the distance metric used when creating the index.
 	// Defaults to cosine. Ignored when the index already exists.
 	Distance types.DistanceMetric
 }
+
+// maxDim is the largest vector dimension an S3 Vectors index accepts.
+const maxDim = 4096
 
 // Store is a memory.Store backed by Amazon S3 Vectors. The zero value
 // is not usable; call Open.
@@ -90,8 +94,8 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 	if cfg.Bucket == "" {
 		return nil, errors.New("memory/s3vectors: Bucket is required")
 	}
-	if cfg.Dim <= 0 {
-		return nil, errors.New("memory/s3vectors: Dim must be > 0")
+	if cfg.Dim <= 0 || cfg.Dim > maxDim {
+		return nil, fmt.Errorf("memory/s3vectors: Dim must be between 1 and %d", maxDim)
 	}
 	if cfg.Index == "" {
 		cfg.Index = "galdor-chunks"
@@ -153,7 +157,7 @@ func (s *Store) ensureIndex(ctx context.Context) error {
 		VectorBucketName: aws.String(s.bucket),
 		IndexName:        aws.String(s.index),
 		DataType:         types.DataTypeFloat32,
-		Dimension:        aws.Int32(int32(s.dim)),
+		Dimension:        aws.Int32(int32(s.dim)), // #nosec G115 -- Open bounds Dim to 1..maxDim
 		DistanceMetric:   s.distance,
 		MetadataConfiguration: &types.MetadataConfiguration{
 			// __text can be large; keep it out of the (size-limited)

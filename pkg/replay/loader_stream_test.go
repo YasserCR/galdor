@@ -26,12 +26,12 @@ func TestLoadFromStore_IncludesStreamSpans(t *testing.T) {
 	prompt, _ := json.Marshal([]schema.Message{schema.UserMessage("hi")})
 	completion, _ := json.Marshal(schema.AssistantMessage("hello"))
 	if err = s.InsertSpans(ctx, []store.Span{{
-		SpanID: "s1", TraceID: "t1", Name: observability.SpanProviderStream,
+		SpanID: "s1", TraceID: "t1", Name: "galdor.provider.stream", // recorded before the semantic conventions
 		StartTimeUnixNano: 1, EndTimeUnixNano: 2, RunID: "run1", StatusCode: "ok",
 		Attributes: map[string]any{
 			observability.AttrGenAIRequestModel: "m",
-			observability.AttrGenAIPrompt:       string(prompt),
-			observability.AttrGenAICompletion:   string(completion),
+			"gen_ai.prompt":                     string(prompt),
+			"gen_ai.completion":                 string(completion),
 		},
 	}}); err != nil {
 		t.Fatal(err)

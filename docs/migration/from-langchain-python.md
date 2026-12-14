@@ -33,7 +33,7 @@ infra" — galdor is built for that.
 | In LangChain Python | In galdor |
 |---|---|
 | `ChatAnthropic(model="claude-haiku-4-5")` | `anthropic.New(anthropic.Config{APIKey, ...})` |
-| `ChatOpenAI(model="gpt-4o-mini")` | `openai.New(openai.Config{APIKey, ...})` |
+| `ChatOpenAI(model="gpt-4.1-mini")` | `openai.New(openai.Config{APIKey, ...})` |
 | `ChatVertexAI(...)` | `google.New(google.Config{APIKey, ...})` |
 | `ChatBedrock(...)` | `bedrock.New(bedrock.Config{...})` |
 | `model.invoke(prompt)` | `p.Generate(ctx, provider.Request{Model, Messages, ...})` |

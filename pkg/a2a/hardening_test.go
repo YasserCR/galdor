@@ -21,9 +21,9 @@ import (
 func TestTasksGet_NotBlockedByRunningHandler(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
-	entered := make(chan struct{})
+	entered := make(chan string, 1)
 	c, cleanup := newTestServer(t, a2a.HandlerFunc(func(_ context.Context, task *a2a.Task) error {
-		close(entered)
+		entered <- task.ID
 		<-release // block here, holding the task "working"
 		task.Status.State = a2a.TaskCompleted
 		return nil
@@ -34,11 +34,13 @@ func TestTasksGet_NotBlockedByRunningHandler(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	go func() { _, _ = c.SendTask(ctx, a2a.UserText("hi"), a2a.WithTaskID("t1")) }()
-	<-entered // handler is now blocked; the task is stored as "working"
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = c.SendTask(ctx, a2a.UserText("hi")) }()
+	defer func() { <-done }()
+	id := <-entered // handler is now blocked; the task is stored as "working"
 
 	// This must return immediately with state=working, not hang.
-	got, err := c.GetTask(ctx, "t1", 0)
+	got, err := c.GetTask(ctx, id, 0)
 	if err != nil {
 		t.Fatalf("GetTask during a running handler errored: %v", err)
 	}
@@ -86,6 +88,7 @@ func TestServeJSONRPC_BodySizeCapped(t *testing.T) {
 		func(_ context.Context, task *a2a.Task) error { task.Status.State = a2a.TaskCompleted; return nil }))
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
+	defer func() { _ = srv.Close() }()
 
 	// A ~5 MiB body, past the 4 MiB cap. Shape it as a JSON-RPC request
 	// with a giant text part so it parses up to the cap.

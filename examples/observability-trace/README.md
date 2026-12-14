@@ -15,32 +15,32 @@ You'll see two messages on stderr (the agent's progress) and a
 sequence of JSON span objects on stdout, one per nested operation:
 
 ```
-galdor.graph.run                 (root)
-├── galdor.graph.node            (node: model)
-│   └── galdor.provider.generate (LLM call)
-├── galdor.graph.node            (node: tools)
-│   └── galdor.tool.execute      (math)
-└── galdor.graph.node            (node: model)
-    └── galdor.provider.generate (final LLM call)
+invoke_agent calculator      (root)
+├── galdor.graph.node        (node: model)
+│   └── chat scripted-1      (LLM call)
+├── galdor.graph.node        (node: tools)
+│   └── execute_tool math    (tool call)
+└── galdor.graph.node        (node: model)
+    └── chat scripted-1      (final LLM call)
 ```
 
-Span attributes follow the [OpenTelemetry GenAI semantic
-conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/):
-`gen_ai.system`, `gen_ai.request.model`, `gen_ai.response.model`,
+Span names, kinds and attributes follow the [OpenTelemetry GenAI
+semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai):
+`gen_ai.operation.name`, `gen_ai.provider.name`,
+`gen_ai.request.model`, `gen_ai.response.model`,
 `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`,
-`gen_ai.response.finish_reasons`, plus galdor-specific keys
-(`galdor.run.id`, `galdor.node.name`, `galdor.step`, etc.) listed
-in `pkg/observability/attrs.go`.
+`gen_ai.response.finish_reasons`, `gen_ai.agent.name`, plus
+galdor-specific keys (`galdor.run.id`, `galdor.node.name`,
+`galdor.step`, etc.) listed in `pkg/observability/attrs.go`.
 
 ## What it shows
 
 - **`observability.InstrumentProvider(p, tracer)`** returns a
   provider.Provider that's drop-in compatible with the rest of
-  galdor and emits a `galdor.provider.generate` (or
-  `galdor.provider.stream`) span per call.
+  galdor and emits a `chat {model}` span per call.
 - **`observability.InstrumentRegistry(reg, tracer)`** wraps every
-  tool in a registry so each tool execution emits a
-  `galdor.tool.execute` span.
+  tool in a registry so each tool execution emits an
+  `execute_tool {tool}` span.
 - **`observability.TraceHooks[State](tracer)`** returns
   `graph.Hooks[State]` you drop straight into
   `graph.RunOptions.Hooks`. The hooks open a root span on

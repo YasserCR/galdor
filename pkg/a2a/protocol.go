@@ -1,278 +1,662 @@
 package a2a
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
-// AgentCardPath is the well-known location of an agent's card. The
-// A2A spec mandates this exact suffix; clients hit
-// <baseURL>/.well-known/agent.json to discover the card.
-const AgentCardPath = "/.well-known/agent.json"
+// ProtocolVersion is the A2A protocol version this package speaks. The
+// client sends it in the A2A-Version header of every request; the server
+// serves requests that declare it and rejects others.
+const ProtocolVersion = "1.0"
 
-// ProtocolVersion is the A2A protocol revision this implementation
-// targets. It is exported for callers who want to surface or compare
-// it; the server does not currently embed it in the Agent Card, and
-// no version negotiation or validation is performed on incoming
-// requests.
-const ProtocolVersion = "0.1"
+// AgentCardPath is the well-known location of an agent's card, relative
+// to the agent's origin.
+const AgentCardPath = "/.well-known/agent-card.json"
 
-// A2A JSON-RPC methods we implement.
+// Protocol bindings an AgentInterface may declare.
 const (
-	MethodTasksSend = "tasks/send"
-	MethodTasksGet  = "tasks/get"
+	BindingJSONRPC  = "JSONRPC"
+	BindingGRPC     = "GRPC"
+	BindingHTTPJSON = "HTTP+JSON"
 )
 
-// AgentCard is the metadata document served at /.well-known/agent.json.
-// It tells clients what this agent can do, how to reach it, and how
-// to authenticate. Required fields are Name and URL; everything else
-// is optional but recommended.
+// Service parameters, sent as HTTP headers.
+const (
+	HeaderVersion    = "A2A-Version"
+	HeaderExtensions = "A2A-Extensions"
+)
+
+// JSON-RPC methods.
+const (
+	MethodSendMessage          = "SendMessage"
+	MethodSendStreamingMessage = "SendStreamingMessage"
+	MethodGetTask              = "GetTask"
+	MethodListTasks            = "ListTasks"
+	MethodCancelTask           = "CancelTask"
+	MethodSubscribeToTask      = "SubscribeToTask"
+	MethodCreatePushConfig     = "CreateTaskPushNotificationConfig"
+	MethodGetPushConfig        = "GetTaskPushNotificationConfig"
+	MethodListPushConfigs      = "ListTaskPushNotificationConfigs"
+	MethodDeletePushConfig     = "DeleteTaskPushNotificationConfig"
+	MethodGetExtendedAgentCard = "GetExtendedAgentCard"
+)
+
+// Methods of the pre-1.0 protocol, still served by Server for older
+// clients.
+const (
+	// Deprecated: use MethodSendMessage. Server still serves tasks/send
+	// in the pre-1.0 wire format.
+	MethodTasksSend = "tasks/send"
+	// Deprecated: use MethodGetTask. Server still serves tasks/get in the
+	// pre-1.0 wire format.
+	MethodTasksGet = "tasks/get"
+)
+
+// legacyAgentCardPath is where pre-1.0 clients look for the card.
+const legacyAgentCardPath = "/.well-known/agent.json"
+
+// AgentCard is the self-description an agent publishes at AgentCardPath:
+// who it is, how to reach it, what it can do and how to authenticate.
 type AgentCard struct {
-	// Name is the agent's display name.
-	Name string `json:"name"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// SupportedInterfaces lists the endpoints that serve the agent, in
+	// order of preference.
+	SupportedInterfaces  []AgentInterface          `json:"supportedInterfaces"`
+	Provider             *AgentProvider            `json:"provider,omitempty"`
+	Version              string                    `json:"version"`
+	DocumentationURL     string                    `json:"documentationUrl,omitempty"`
+	Capabilities         AgentCapabilities         `json:"capabilities"`
+	SecuritySchemes      map[string]SecurityScheme `json:"securitySchemes,omitempty"`
+	SecurityRequirements []SecurityRequirement     `json:"securityRequirements,omitempty"`
+	DefaultInputModes    []string                  `json:"defaultInputModes"`
+	DefaultOutputModes   []string                  `json:"defaultOutputModes"`
+	Skills               []AgentSkill              `json:"skills"`
+	Signatures           []AgentCardSignature      `json:"signatures,omitempty"`
+	IconURL              string                    `json:"iconUrl,omitempty"`
 
-	// Description is a short, human-readable summary of what the
-	// agent does.
-	Description string `json:"description,omitempty"`
+	// URL is the agent's JSON-RPC endpoint in the pre-1.0 card. Server
+	// publishes it for older clients and, when SupportedInterfaces is
+	// empty, derives a JSON-RPC interface from it.
+	//
+	// Deprecated: declare the endpoint in SupportedInterfaces.
+	URL string `json:"url,omitempty"`
+}
 
-	// URL is the base URL clients POST tasks to. The JSON-RPC
-	// endpoint is `URL` itself; the agent card is at
-	// `URL` + AgentCardPath when the card is served from the same
-	// host.
-	URL string `json:"url"`
+// Interface returns the first interface with the given binding that
+// speaks ProtocolVersion.
+func (c AgentCard) Interface(binding string) (AgentInterface, bool) {
+	for _, i := range c.SupportedInterfaces {
+		if i.ProtocolBinding == binding && sameVersion(i.ProtocolVersion, ProtocolVersion) {
+			return i, true
+		}
+	}
+	return AgentInterface{}, false
+}
 
-	// Version is the agent's own version string (semver, build SHA,
-	// whatever the operator wants surfaced).
-	Version string `json:"version,omitempty"`
-
-	// Provider identifies the organization running the agent.
-	Provider *AgentProvider `json:"provider,omitempty"`
-
-	// Capabilities advertises optional protocol features.
-	Capabilities AgentCapabilities `json:"capabilities"`
-
-	// Skills lists the discrete things this agent can do. Skills are
-	// purely descriptive in v0.1 — they don't constrain what
-	// messages clients can send — but a client may use them to pick
-	// the right agent.
-	Skills []AgentSkill `json:"skills,omitempty"`
-
-	// DefaultInputModes / DefaultOutputModes list content types the
-	// agent accepts and produces by default. Use IANA media types
-	// (e.g., "text/plain", "application/json"). Optional.
-	DefaultInputModes  []string `json:"defaultInputModes,omitempty"`
-	DefaultOutputModes []string `json:"defaultOutputModes,omitempty"`
+// AgentInterface is one endpoint that serves the agent.
+type AgentInterface struct {
+	URL             string `json:"url"`
+	ProtocolBinding string `json:"protocolBinding"` // BindingJSONRPC, BindingGRPC, BindingHTTPJSON, or a URI
+	Tenant          string `json:"tenant,omitempty"`
+	ProtocolVersion string `json:"protocolVersion"`
 }
 
 // AgentProvider identifies the organization running the agent.
 type AgentProvider struct {
-	Organization string `json:"organization,omitempty"`
-	URL          string `json:"url,omitempty"`
+	URL          string `json:"url"`
+	Organization string `json:"organization"`
 }
 
-// AgentCapabilities lists optional protocol features this agent
-// implements. All fields are false by default; we only set Streaming
-// or PushNotifications when an explicit follow-up session adds them.
+// AgentCapabilities lists the optional features the agent supports.
 type AgentCapabilities struct {
-	Streaming         bool `json:"streaming,omitempty"`
-	PushNotifications bool `json:"pushNotifications,omitempty"`
+	Streaming         bool             `json:"streaming,omitempty"`
+	PushNotifications bool             `json:"pushNotifications,omitempty"`
+	Extensions        []AgentExtension `json:"extensions,omitempty"`
+	ExtendedAgentCard bool             `json:"extendedAgentCard,omitempty"`
 }
 
-// AgentSkill is one discrete capability the agent advertises.
+// AgentExtension declares a protocol extension the agent supports. A
+// client must declare a Required extension in A2A-Extensions to use the
+// agent.
+type AgentExtension struct {
+	URI         string         `json:"uri,omitempty"`
+	Description string         `json:"description,omitempty"`
+	Required    bool           `json:"required,omitempty"`
+	Params      map[string]any `json:"params,omitempty"`
+}
+
+// AgentSkill is one thing the agent can do.
 type AgentSkill struct {
-	// ID is a stable identifier (machine-readable).
-	ID string `json:"id"`
-
-	// Name is the human-readable name.
-	Name string `json:"name"`
-
-	// Description elaborates on what the skill does.
-	Description string `json:"description,omitempty"`
-
-	// Tags are free-form keywords for search/filtering.
-	Tags []string `json:"tags,omitempty"`
-
-	// Examples are sample user messages that would invoke this skill.
-	// Optional; helpful for client-side routing UIs.
-	Examples []string `json:"examples,omitempty"`
+	ID                   string                `json:"id"`
+	Name                 string                `json:"name"`
+	Description          string                `json:"description"`
+	Tags                 []string              `json:"tags"`
+	Examples             []string              `json:"examples,omitempty"`
+	InputModes           []string              `json:"inputModes,omitempty"`
+	OutputModes          []string              `json:"outputModes,omitempty"`
+	SecurityRequirements []SecurityRequirement `json:"securityRequirements,omitempty"`
 }
 
-// TaskState is the discrete lifecycle state of a task.
+// AgentCardSignature is a JWS signature over the card.
+type AgentCardSignature struct {
+	Protected string         `json:"protected"`
+	Signature string         `json:"signature"`
+	Header    map[string]any `json:"header,omitempty"`
+}
+
+// SecurityRequirement maps security scheme names to the scopes required.
+type SecurityRequirement struct {
+	Schemes map[string]StringList `json:"schemes"`
+}
+
+// StringList is a list of strings.
+type StringList struct {
+	List []string `json:"list"`
+}
+
+// SecurityScheme describes one way to authenticate. Exactly one field
+// is set.
+type SecurityScheme struct {
+	APIKey        *APIKeySecurityScheme        `json:"apiKeySecurityScheme,omitempty"`
+	HTTPAuth      *HTTPAuthSecurityScheme      `json:"httpAuthSecurityScheme,omitempty"`
+	OAuth2        *OAuth2SecurityScheme        `json:"oauth2SecurityScheme,omitempty"`
+	OpenIDConnect *OpenIDConnectSecurityScheme `json:"openIdConnectSecurityScheme,omitempty"`
+	MutualTLS     *MutualTLSSecurityScheme     `json:"mtlsSecurityScheme,omitempty"`
+}
+
+// APIKeySecurityScheme is an API key sent in a header, query or cookie.
+type APIKeySecurityScheme struct {
+	Description string `json:"description,omitempty"`
+	Location    string `json:"location"` // "header", "query" or "cookie"
+	Name        string `json:"name"`
+}
+
+// HTTPAuthSecurityScheme is HTTP authentication, such as Bearer.
+type HTTPAuthSecurityScheme struct {
+	Description  string `json:"description,omitempty"`
+	Scheme       string `json:"scheme"`
+	BearerFormat string `json:"bearerFormat,omitempty"`
+}
+
+// OAuth2SecurityScheme is OAuth 2.0.
+type OAuth2SecurityScheme struct {
+	Description       string     `json:"description,omitempty"`
+	Flows             OAuthFlows `json:"flows"`
+	OAuth2MetadataURL string     `json:"oauth2MetadataUrl,omitempty"`
+}
+
+// OAuthFlows holds one OAuth 2.0 flow.
+type OAuthFlows struct {
+	AuthorizationCode *AuthorizationCodeOAuthFlow `json:"authorizationCode,omitempty"`
+	ClientCredentials *ClientCredentialsOAuthFlow `json:"clientCredentials,omitempty"`
+	DeviceCode        *DeviceCodeOAuthFlow        `json:"deviceCode,omitempty"`
+}
+
+// AuthorizationCodeOAuthFlow is the authorization code flow.
+type AuthorizationCodeOAuthFlow struct {
+	AuthorizationURL string            `json:"authorizationUrl"`
+	TokenURL         string            `json:"tokenUrl"`
+	RefreshURL       string            `json:"refreshUrl,omitempty"`
+	Scopes           map[string]string `json:"scopes"`
+	PKCERequired     bool              `json:"pkceRequired,omitempty"`
+}
+
+// ClientCredentialsOAuthFlow is the client credentials flow.
+type ClientCredentialsOAuthFlow struct {
+	TokenURL   string            `json:"tokenUrl"`
+	RefreshURL string            `json:"refreshUrl,omitempty"`
+	Scopes     map[string]string `json:"scopes"`
+}
+
+// DeviceCodeOAuthFlow is the device authorization flow.
+type DeviceCodeOAuthFlow struct {
+	DeviceAuthorizationURL string            `json:"deviceAuthorizationUrl"`
+	TokenURL               string            `json:"tokenUrl"`
+	RefreshURL             string            `json:"refreshUrl,omitempty"`
+	Scopes                 map[string]string `json:"scopes"`
+}
+
+// OpenIDConnectSecurityScheme is OpenID Connect discovery.
+type OpenIDConnectSecurityScheme struct {
+	Description      string `json:"description,omitempty"`
+	OpenIDConnectURL string `json:"openIdConnectUrl"`
+}
+
+// MutualTLSSecurityScheme is mutual TLS.
+type MutualTLSSecurityScheme struct {
+	Description string `json:"description,omitempty"`
+}
+
+// TaskState is the lifecycle state of a task.
 type TaskState string
 
-// TaskState values per the A2A spec.
+// TaskState values.
 const (
-	TaskSubmitted     TaskState = "submitted"
-	TaskWorking       TaskState = "working"
-	TaskInputRequired TaskState = "input-required"
-	TaskCompleted     TaskState = "completed"
-	TaskFailed        TaskState = "failed"
-	TaskCanceled      TaskState = "canceled"
+	TaskStateUnspecified   TaskState = "TASK_STATE_UNSPECIFIED"
+	TaskStateSubmitted     TaskState = "TASK_STATE_SUBMITTED"
+	TaskStateWorking       TaskState = "TASK_STATE_WORKING"
+	TaskStateCompleted     TaskState = "TASK_STATE_COMPLETED"
+	TaskStateFailed        TaskState = "TASK_STATE_FAILED"
+	TaskStateCanceled      TaskState = "TASK_STATE_CANCELED"
+	TaskStateInputRequired TaskState = "TASK_STATE_INPUT_REQUIRED"
+	TaskStateRejected      TaskState = "TASK_STATE_REJECTED"
+	TaskStateAuthRequired  TaskState = "TASK_STATE_AUTH_REQUIRED"
 )
 
-// Task is the unit of work the protocol revolves around. Clients
-// create a task by posting tasks/send; servers update its Status and
-// History as they process it; clients poll via tasks/get until the
-// state is terminal (Completed / Failed / Canceled).
-type Task struct {
-	// ID is the task identifier. Clients may supply one; if absent,
-	// the server generates one.
-	ID string `json:"id"`
+// Pre-1.0 names of the task states.
+const (
+	// Deprecated: use TaskStateSubmitted.
+	TaskSubmitted = TaskStateSubmitted
+	// Deprecated: use TaskStateWorking.
+	TaskWorking = TaskStateWorking
+	// Deprecated: use TaskStateInputRequired.
+	TaskInputRequired = TaskStateInputRequired
+	// Deprecated: use TaskStateCompleted.
+	TaskCompleted = TaskStateCompleted
+	// Deprecated: use TaskStateFailed.
+	TaskFailed = TaskStateFailed
+	// Deprecated: use TaskStateCanceled.
+	TaskCanceled = TaskStateCanceled
+)
 
-	// SessionID, when set, groups related tasks for a single
-	// logical conversation.
-	SessionID string `json:"sessionId,omitempty"`
-
-	// Status is the current state of the task plus an optional
-	// status message (e.g., for input-required prompts).
-	Status TaskStatus `json:"status"`
-
-	// History is the message log: the initial user message followed
-	// by any assistant / user turns. The server is free to drop old
-	// turns from this list (subject to its own retention policy),
-	// but the most recent turn must remain.
-	History []Message `json:"history,omitempty"`
-
-	// Artifacts are intermediate outputs the agent emitted that
-	// don't belong in the message log (files, JSON blobs, …). Not
-	// surfaced in Session C beyond the field declaration.
-	Artifacts []Artifact `json:"artifacts,omitempty"`
-
-	// Metadata is opaque key/value data the client and server can
-	// attach to a task.
-	Metadata map[string]any `json:"metadata,omitempty"`
+// Terminal reports whether no further messages are accepted in state s:
+// completed, failed, canceled or rejected.
+func (s TaskState) Terminal() bool {
+	switch s {
+	case TaskStateCompleted, TaskStateFailed, TaskStateCanceled, TaskStateRejected:
+		return true
+	}
+	return false
 }
 
-// TaskStatus is the status block of a Task.
-type TaskStatus struct {
-	State     TaskState `json:"state"`
-	Message   *Message  `json:"message,omitempty"`
-	Timestamp time.Time `json:"timestamp,omitempty"`
-}
-
-// Artifact is a non-message output of a task.
-type Artifact struct {
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
-	Parts       []Part `json:"parts"`
+// Interrupted reports whether the task waits on the client in state s:
+// input required or auth required.
+func (s TaskState) Interrupted() bool {
+	return s == TaskStateInputRequired || s == TaskStateAuthRequired
 }
 
 // Role identifies who sent a message.
 type Role string
 
-// Role values per the A2A spec.
+// Role values.
 const (
-	RoleUser  Role = "user"
-	RoleAgent Role = "agent"
+	RoleUnspecified Role = "ROLE_UNSPECIFIED"
+	RoleUser        Role = "ROLE_USER"
+	RoleAgent       Role = "ROLE_AGENT"
 )
 
-// Message is one turn in a task's history.
-type Message struct {
-	Role  Role   `json:"role"`
-	Parts []Part `json:"parts"`
+// Task is a stateful unit of work the agent performs for a client.
+type Task struct {
+	ID        string         `json:"id"`
+	ContextID string         `json:"contextId,omitempty"`
+	Status    TaskStatus     `json:"status"`
+	Artifacts []Artifact     `json:"artifacts,omitempty"`
+	History   []Message      `json:"history,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+
+	// SessionID mirrors ContextID on tasks that Server and Client return.
+	//
+	// Deprecated: use ContextID.
+	SessionID string `json:"-"`
+
+	// emit, while a Handler runs, publishes updates to the task's
+	// subscribers.
+	emit func(StreamResponse)
 }
 
-// Part is one element of a Message's content. The A2A spec defines
-// "text", "file" and "data" parts; we only implement "text" in this
-// session. Future parts deserialize correctly because Type is the
-// discriminator and the unused fields stay nil.
+// TaskStatus is a task's state at a point in time.
+type TaskStatus struct {
+	State     TaskState `json:"state"`
+	Message   *Message  `json:"message,omitempty"`
+	Timestamp time.Time `json:"timestamp,omitzero"`
+}
+
+// timestampLayout is UTC with millisecond precision.
+const timestampLayout = "2006-01-02T15:04:05.000Z"
+
+// MarshalJSON writes the timestamp in UTC with millisecond precision.
+func (s TaskStatus) MarshalJSON() ([]byte, error) {
+	type plain struct {
+		State     TaskState `json:"state"`
+		Message   *Message  `json:"message,omitempty"`
+		Timestamp string    `json:"timestamp,omitempty"`
+	}
+	p := plain{State: s.State, Message: s.Message}
+	if !s.Timestamp.IsZero() {
+		p.Timestamp = s.Timestamp.UTC().Format(timestampLayout)
+	}
+	return json.Marshal(p)
+}
+
+// Message is one communication turn between a client and an agent.
+type Message struct {
+	MessageID        string         `json:"messageId"`
+	ContextID        string         `json:"contextId,omitempty"`
+	TaskID           string         `json:"taskId,omitempty"`
+	Role             Role           `json:"role"`
+	Parts            []Part         `json:"parts"`
+	Metadata         map[string]any `json:"metadata,omitempty"`
+	Extensions       []string       `json:"extensions,omitempty"`
+	ReferenceTaskIDs []string       `json:"referenceTaskIds,omitempty"`
+}
+
+// Text returns the text parts of the message joined with newlines.
+func (m Message) Text() string { return partsText(m.Parts) }
+
+// Part is one piece of content: text, raw bytes, a URL, or structured
+// data. Exactly one of the four is set.
 type Part struct {
-	Type string `json:"type"`
+	Text string
+	Raw  []byte
+	URL  string
+	Data json.RawMessage
 
-	// Text is set when Type == "text".
-	Text string `json:"text,omitempty"`
+	Metadata  map[string]any
+	Filename  string
+	MediaType string
 
-	// Metadata carries part-specific metadata.
+	// Type is the pre-1.0 part kind: "text", "file" or "data". It is set
+	// on parts read from JSON and by TextPart; it is not sent.
+	//
+	// Deprecated: use Kind.
+	Type string
+}
+
+// Kind returns which content the part carries: "text", "raw", "url" or
+// "data".
+func (p Part) Kind() string {
+	switch {
+	case p.Raw != nil:
+		return "raw"
+	case p.URL != "":
+		return "url"
+	case p.Data != nil:
+		return "data"
+	}
+	return "text"
+}
+
+type partJSON struct {
+	Text      *string         `json:"text,omitempty"`
+	Raw       *string         `json:"raw,omitempty"`
+	URL       *string         `json:"url,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
+	Metadata  map[string]any  `json:"metadata,omitempty"`
+	Filename  string          `json:"filename,omitempty"`
+	MediaType string          `json:"mediaType,omitempty"`
+}
+
+// MarshalJSON writes the part's one content field.
+func (p Part) MarshalJSON() ([]byte, error) {
+	j := partJSON{Metadata: p.Metadata, Filename: p.Filename, MediaType: p.MediaType}
+	switch p.Kind() {
+	case "raw":
+		s := base64.StdEncoding.EncodeToString(p.Raw)
+		j.Raw = &s
+	case "url":
+		j.URL = &p.URL
+	case "data":
+		j.Data = p.Data
+	default:
+		j.Text = &p.Text
+	}
+	return json.Marshal(j)
+}
+
+// UnmarshalJSON reads a part, which must carry exactly one content field.
+func (p *Part) UnmarshalJSON(b []byte) error {
+	var j partJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		return err
+	}
+	n := 0
+	*p = Part{Metadata: j.Metadata, Filename: j.Filename, MediaType: j.MediaType}
+	if j.Text != nil {
+		n++
+		p.Text = *j.Text
+	}
+	if j.Raw != nil {
+		n++
+		raw, err := decodeBase64(*j.Raw)
+		if err != nil {
+			return fmt.Errorf("a2a: part raw: %w", err)
+		}
+		if raw == nil {
+			raw = []byte{}
+		}
+		p.Raw = raw
+	}
+	if j.URL != nil {
+		n++
+		p.URL = *j.URL
+	}
+	if len(j.Data) > 0 {
+		n++
+		p.Data = j.Data
+	}
+	if n != 1 {
+		return errors.New("a2a: a part must have exactly one of text, raw, url or data")
+	}
+	p.Type = legacyPartType(p.Kind())
+	return nil
+}
+
+func legacyPartType(kind string) string {
+	switch kind {
+	case "raw", "url":
+		return "file"
+	}
+	return kind
+}
+
+// decodeBase64 accepts standard and URL-safe Base64, padded or not.
+func decodeBase64(s string) ([]byte, error) {
+	s = strings.TrimRight(s, "=")
+	if strings.ContainsAny(s, "-_") {
+		return base64.RawURLEncoding.DecodeString(s)
+	}
+	return base64.RawStdEncoding.DecodeString(s)
+}
+
+// TextPart returns a text part.
+func TextPart(s string) Part { return Part{Text: s, Type: "text"} }
+
+// DataPart returns a structured-data part holding v encoded as JSON.
+func DataPart(v any) (Part, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return Part{}, err
+	}
+	return Part{Data: b, MediaType: "application/json"}, nil
+}
+
+// FilePart returns a part holding the raw bytes of a file.
+func FilePart(filename, mediaType string, raw []byte) Part {
+	if raw == nil {
+		raw = []byte{}
+	}
+	return Part{Raw: raw, Filename: filename, MediaType: mediaType}
+}
+
+// URLPart returns a part pointing at content by URL.
+func URLPart(url, filename, mediaType string) Part {
+	return Part{URL: url, Filename: filename, MediaType: mediaType}
+}
+
+// UserText returns a user message holding one text part, with a fresh
+// message id.
+func UserText(s string) Message {
+	return Message{MessageID: uuid.NewString(), Role: RoleUser, Parts: []Part{TextPart(s)}}
+}
+
+// AgentText returns an agent message holding one text part, with a fresh
+// message id.
+func AgentText(s string) Message {
+	return Message{MessageID: uuid.NewString(), Role: RoleAgent, Parts: []Part{TextPart(s)}}
+}
+
+func partsText(parts []Part) string {
+	var texts []string
+	for _, p := range parts {
+		if p.Kind() == "text" && p.Text != "" {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// Artifact is an output a task produced.
+type Artifact struct {
+	ArtifactID  string         `json:"artifactId"`
+	Name        string         `json:"name,omitempty"`
+	Description string         `json:"description,omitempty"`
+	Parts       []Part         `json:"parts"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
+	Extensions  []string       `json:"extensions,omitempty"`
+}
+
+// Text returns the text parts of the artifact joined with newlines.
+func (a Artifact) Text() string { return partsText(a.Parts) }
+
+// TaskStatusUpdateEvent reports a change in a task's status.
+type TaskStatusUpdateEvent struct {
+	TaskID    string         `json:"taskId"`
+	ContextID string         `json:"contextId"`
+	Status    TaskStatus     `json:"status"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+}
+
+// TaskArtifactUpdateEvent reports a new artifact, or a chunk of one.
+type TaskArtifactUpdateEvent struct {
+	TaskID    string         `json:"taskId"`
+	ContextID string         `json:"contextId"`
+	Artifact  Artifact       `json:"artifact"`
+	Append    bool           `json:"append,omitempty"`
+	LastChunk bool           `json:"lastChunk,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+}
+
+// StreamResponse is one event of a stream. Exactly one field is set.
+type StreamResponse struct {
+	Task           *Task                    `json:"task,omitempty"`
+	Message        *Message                 `json:"message,omitempty"`
+	StatusUpdate   *TaskStatusUpdateEvent   `json:"statusUpdate,omitempty"`
+	ArtifactUpdate *TaskArtifactUpdateEvent `json:"artifactUpdate,omitempty"`
+}
+
+// SendMessageResponse is the result of SendMessage: a task, or a direct
+// message for an interaction that needs no task.
+type SendMessageResponse struct {
+	Task    *Task    `json:"task,omitempty"`
+	Message *Message `json:"message,omitempty"`
+}
+
+// SendMessageConfiguration tunes how SendMessage runs.
+type SendMessageConfiguration struct {
+	AcceptedOutputModes        []string                    `json:"acceptedOutputModes,omitempty"`
+	TaskPushNotificationConfig *TaskPushNotificationConfig `json:"taskPushNotificationConfig,omitempty"`
+	HistoryLength              *int                        `json:"historyLength,omitempty"`
+	// ReturnImmediately returns the task as soon as it is created,
+	// instead of when it finishes or needs input.
+	ReturnImmediately bool `json:"returnImmediately,omitempty"`
+}
+
+// SendMessageRequest is the params of SendMessage and
+// SendStreamingMessage.
+type SendMessageRequest struct {
+	Tenant        string                    `json:"tenant,omitempty"`
+	Message       Message                   `json:"message"`
+	Configuration *SendMessageConfiguration `json:"configuration,omitempty"`
+	Metadata      map[string]any            `json:"metadata,omitempty"`
+}
+
+// GetTaskRequest is the params of GetTask.
+type GetTaskRequest struct {
+	Tenant        string `json:"tenant,omitempty"`
+	ID            string `json:"id"`
+	HistoryLength *int   `json:"historyLength,omitempty"`
+}
+
+// ListTasksRequest is the params of ListTasks. Every filter is optional.
+type ListTasksRequest struct {
+	Tenant               string     `json:"tenant,omitempty"`
+	ContextID            string     `json:"contextId,omitempty"`
+	Status               TaskState  `json:"status,omitempty"`
+	PageSize             *int       `json:"pageSize,omitempty"`
+	PageToken            string     `json:"pageToken,omitempty"`
+	HistoryLength        *int       `json:"historyLength,omitempty"`
+	StatusTimestampAfter *time.Time `json:"statusTimestampAfter,omitempty"`
+	IncludeArtifacts     bool       `json:"includeArtifacts,omitempty"`
+}
+
+// ListTasksResponse is the result of ListTasks. NextPageToken is empty on
+// the last page.
+type ListTasksResponse struct {
+	Tasks         []Task `json:"tasks"`
+	NextPageToken string `json:"nextPageToken"`
+	PageSize      int    `json:"pageSize"`
+	TotalSize     int    `json:"totalSize"`
+}
+
+// CancelTaskRequest is the params of CancelTask.
+type CancelTaskRequest struct {
+	Tenant   string         `json:"tenant,omitempty"`
+	ID       string         `json:"id"`
 	Metadata map[string]any `json:"metadata,omitempty"`
 }
 
-// TextPart is a constructor for text parts.
-func TextPart(s string) Part { return Part{Type: "text", Text: s} }
-
-// UserText is a convenience for the most common case: a user-role
-// message containing a single text part.
-func UserText(s string) Message {
-	return Message{Role: RoleUser, Parts: []Part{TextPart(s)}}
+// SubscribeToTaskRequest is the params of SubscribeToTask.
+type SubscribeToTaskRequest struct {
+	Tenant string `json:"tenant,omitempty"`
+	ID     string `json:"id"`
 }
 
-// AgentText is the agent-role counterpart of UserText.
-func AgentText(s string) Message {
-	return Message{Role: RoleAgent, Parts: []Part{TextPart(s)}}
+// TaskPushNotificationConfig registers a webhook for a task's updates.
+type TaskPushNotificationConfig struct {
+	Tenant         string              `json:"tenant,omitempty"`
+	ID             string              `json:"id,omitempty"`
+	TaskID         string              `json:"taskId,omitempty"`
+	URL            string              `json:"url"`
+	Token          string              `json:"token,omitempty"`
+	Authentication *AuthenticationInfo `json:"authentication,omitempty"`
 }
 
-// Text returns the concatenated text of all text parts in the message.
-// Non-text parts are skipped. Useful for plumbing A2A into providers
-// that expect a flat string.
-func (m Message) Text() string {
-	var out string
-	for _, p := range m.Parts {
-		if p.Type == "text" {
-			if out != "" {
-				out += "\n"
-			}
-			out += p.Text
-		}
-	}
-	return out
+// AuthenticationInfo is how the agent authenticates to a webhook.
+type AuthenticationInfo struct {
+	Scheme      string `json:"scheme"`
+	Credentials string `json:"credentials,omitempty"`
 }
 
-// snapshot returns a copy of the task safe to hand out (or encode)
-// after the caller releases the task's lock. The History slice and the
-// Metadata map are copied so a subsequent append/merge on the live task
-// (tasks/send merges Metadata on reuse) can't mutate state observed by
-// the snapshot's reader.
-func (t *Task) snapshot() Task {
-	cp := *t
-	if t.History != nil {
-		cp.History = make([]Message, len(t.History))
-		copy(cp.History, t.History)
-	}
-	if t.Metadata != nil {
-		cp.Metadata = make(map[string]any, len(t.Metadata))
-		for k, v := range t.Metadata {
-			cp.Metadata[k] = v
-		}
-	}
-	return cp
+// GetTaskPushNotificationConfigRequest is the params of
+// GetTaskPushNotificationConfig and DeleteTaskPushNotificationConfig.
+type GetTaskPushNotificationConfigRequest struct {
+	Tenant string `json:"tenant,omitempty"`
+	TaskID string `json:"taskId"`
+	ID     string `json:"id"`
 }
 
-// deepCopy returns a fully independent copy of the task, safe to hand to
-// a Handler that mutates it (appends history, sets artifacts, flips
-// status) while concurrent readers observe the original through the
-// task's lock. Unlike snapshot it also clones Artifacts, the status
-// message and Metadata so a handler's mutations can't bleed into the
-// stored task before the result is committed.
-func (t *Task) deepCopy() *Task {
-	cp := *t
-	if t.History != nil {
-		cp.History = make([]Message, len(t.History))
-		copy(cp.History, t.History)
-	}
-	if t.Artifacts != nil {
-		cp.Artifacts = make([]Artifact, len(t.Artifacts))
-		copy(cp.Artifacts, t.Artifacts)
-	}
-	if t.Status.Message != nil {
-		m := *t.Status.Message
-		cp.Status.Message = &m
-	}
-	if t.Metadata != nil {
-		cp.Metadata = make(map[string]any, len(t.Metadata))
-		for k, v := range t.Metadata {
-			cp.Metadata[k] = v
-		}
-	}
-	return &cp
+// ListTaskPushNotificationConfigsRequest is the params of
+// ListTaskPushNotificationConfigs.
+type ListTaskPushNotificationConfigsRequest struct {
+	Tenant    string `json:"tenant,omitempty"`
+	TaskID    string `json:"taskId"`
+	PageSize  int    `json:"pageSize,omitempty"`
+	PageToken string `json:"pageToken,omitempty"`
 }
 
-// Append adds a message to the task's history and updates the status
-// timestamp. Convenience for handlers building responses.
-func (t *Task) Append(m Message) {
-	t.History = append(t.History, m)
-	if t.Status.Timestamp.IsZero() {
-		t.Status.Timestamp = time.Now().UTC()
-	}
+// ListTaskPushNotificationConfigsResponse is the result of
+// ListTaskPushNotificationConfigs.
+type ListTaskPushNotificationConfigsResponse struct {
+	Configs       []TaskPushNotificationConfig `json:"configs"`
+	NextPageToken string                       `json:"nextPageToken,omitempty"`
 }
 
 // JSON-RPC 2.0 standard error codes.
@@ -284,49 +668,205 @@ const (
 	ErrCodeInternalError  = -32603
 )
 
-// A2A-specific error codes per the spec.
+// A2A error codes.
 const (
-	ErrCodeTaskNotFound = -32001
-	// ErrCodeInvalidTaskState is returned when a request targets a task
-	// whose current state doesn't allow the operation — e.g. a
-	// tasks/send against a task already in a terminal state.
-	ErrCodeInvalidTaskState = -32002
+	ErrCodeTaskNotFound                   = -32001
+	ErrCodeTaskNotCancelable              = -32002
+	ErrCodePushNotificationNotSupported   = -32003
+	ErrCodeUnsupportedOperation           = -32004
+	ErrCodeContentTypeNotSupported        = -32005
+	ErrCodeInvalidAgentResponse           = -32006
+	ErrCodeExtendedAgentCardNotConfigured = -32007
+	ErrCodeExtensionSupportRequired       = -32008
+	ErrCodeVersionNotSupported            = -32009
 )
 
-// rpcMessage is the union JSON-RPC envelope. Same shape as MCP's
-// rpcMessage but kept locally so the two packages don't couple.
-type rpcMessage struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method,omitempty"`
-	Params  json.RawMessage `json:"params,omitempty"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
+// ErrCodeInvalidTaskState is the pre-1.0 code for a request the task's
+// state does not allow. Server returns it only on tasks/send.
+//
+// Deprecated: A2A 1.0 answers a message to a finished task with
+// ErrCodeUnsupportedOperation and a cancel of one with
+// ErrCodeTaskNotCancelable.
+const ErrCodeInvalidTaskState = -32002
+
+// errorReasons are the ErrorInfo reasons of the A2A error codes.
+var errorReasons = map[int]string{
+	ErrCodeTaskNotFound:                   "TASK_NOT_FOUND",
+	ErrCodeTaskNotCancelable:              "TASK_NOT_CANCELABLE",
+	ErrCodePushNotificationNotSupported:   "PUSH_NOTIFICATION_NOT_SUPPORTED",
+	ErrCodeUnsupportedOperation:           "UNSUPPORTED_OPERATION",
+	ErrCodeContentTypeNotSupported:        "CONTENT_TYPE_NOT_SUPPORTED",
+	ErrCodeInvalidAgentResponse:           "INVALID_AGENT_RESPONSE",
+	ErrCodeExtendedAgentCardNotConfigured: "EXTENDED_AGENT_CARD_NOT_CONFIGURED",
+	ErrCodeExtensionSupportRequired:       "EXTENSION_SUPPORT_REQUIRED",
+	ErrCodeVersionNotSupported:            "VERSION_NOT_SUPPORTED",
 }
 
-type rpcError struct {
+// errorDomain is the ErrorInfo domain of A2A errors.
+const errorDomain = "a2a-protocol.org"
+
+// Error is a JSON-RPC error returned by an agent. Client methods return
+// it when the agent answers with one; test Code with errors.As.
+type Error struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-func (e *rpcError) Error() string {
+func (e *Error) Error() string {
 	if e == nil {
 		return ""
 	}
 	return fmt.Sprintf("a2a: JSON-RPC %d: %s", e.Code, e.Message)
 }
 
-// tasksSendParams is the params payload for `tasks/send`.
-type tasksSendParams struct {
-	ID        string         `json:"id,omitempty"`
-	SessionID string         `json:"sessionId,omitempty"`
-	Message   Message        `json:"message"`
-	Metadata  map[string]any `json:"metadata,omitempty"`
+// Reason returns the reason of the error's google.rpc.ErrorInfo detail,
+// or "".
+func (e *Error) Reason() string {
+	var details []map[string]any
+	if json.Unmarshal(e.Data, &details) != nil {
+		return ""
+	}
+	for _, d := range details {
+		if d["@type"] == errorInfoType {
+			r, _ := d["reason"].(string)
+			return r
+		}
+	}
+	return ""
 }
 
-// tasksGetParams is the params payload for `tasks/get`.
-type tasksGetParams struct {
-	ID            string `json:"id"`
-	HistoryLength int    `json:"historyLength,omitempty"`
+const (
+	errorInfoType  = "type.googleapis.com/google.rpc.ErrorInfo"
+	badRequestType = "type.googleapis.com/google.rpc.BadRequest"
+)
+
+// rpcMessage is the union JSON-RPC envelope.
+type rpcMessage struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *Error          `json:"error,omitempty"`
+}
+
+// sameVersion reports whether two protocol versions match on
+// Major.Minor; a patch number is ignored.
+func sameVersion(a, b string) bool {
+	return majorMinor(a) == majorMinor(b) && majorMinor(a) != ""
+}
+
+func majorMinor(v string) string {
+	parts := strings.SplitN(strings.TrimSpace(v), ".", 3)
+	if len(parts) < 2 {
+		return ""
+	}
+	return parts[0] + "." + parts[1]
+}
+
+// snapshot returns a copy of the task safe to hand out after the caller
+// releases the task's lock: slices and maps are copied.
+func (t *Task) snapshot() Task {
+	cp := *t
+	cp.emit = nil
+	cp.SessionID = cp.ContextID
+	if t.History != nil {
+		cp.History = append([]Message(nil), t.History...)
+	}
+	if t.Artifacts != nil {
+		cp.Artifacts = make([]Artifact, len(t.Artifacts))
+		for i, a := range t.Artifacts {
+			a.Parts = append([]Part(nil), a.Parts...)
+			cp.Artifacts[i] = a
+		}
+	}
+	if t.Status.Message != nil {
+		m := *t.Status.Message
+		cp.Status.Message = &m
+	}
+	if t.Metadata != nil {
+		cp.Metadata = make(map[string]any, len(t.Metadata))
+		for k, v := range t.Metadata {
+			cp.Metadata[k] = v
+		}
+	}
+	return cp
+}
+
+// Append adds a message to the task's history.
+func (t *Task) Append(m Message) {
+	if m.MessageID == "" {
+		m.MessageID = uuid.NewString()
+	}
+	if m.TaskID == "" {
+		m.TaskID = t.ID
+	}
+	if m.ContextID == "" {
+		m.ContextID = t.ContextID
+	}
+	t.History = append(t.History, m)
+}
+
+// SetStatus sets the task's state and status message, stamps the time,
+// and, while a Handler runs, sends the change to the task's
+// subscribers.
+func (t *Task) SetStatus(state TaskState, msg *Message) {
+	if msg != nil {
+		if msg.MessageID == "" {
+			msg.MessageID = uuid.NewString()
+		}
+		if msg.TaskID == "" {
+			msg.TaskID = t.ID
+		}
+		if msg.ContextID == "" {
+			msg.ContextID = t.ContextID
+		}
+	}
+	t.Status = TaskStatus{State: state, Message: msg, Timestamp: time.Now().UTC()}
+	if t.emit != nil {
+		t.emit(StreamResponse{StatusUpdate: &TaskStatusUpdateEvent{
+			TaskID: t.ID, ContextID: t.ContextID, Status: t.Status,
+		}})
+	}
+}
+
+// AddArtifact adds an artifact to the task, giving it an id when it has
+// none, and, while a Handler runs, sends it to the task's subscribers.
+// It returns the artifact's id.
+func (t *Task) AddArtifact(a Artifact) string {
+	if a.ArtifactID == "" {
+		a.ArtifactID = uuid.NewString()
+	}
+	t.Artifacts = append(t.Artifacts, a)
+	if t.emit != nil {
+		t.emit(StreamResponse{ArtifactUpdate: &TaskArtifactUpdateEvent{
+			TaskID: t.ID, ContextID: t.ContextID, Artifact: a, LastChunk: true,
+		}})
+	}
+	return a.ArtifactID
+}
+
+// AppendArtifact adds parts to the artifact with the given id, creating
+// it when the task has none with that id, and, while a Handler runs,
+// sends the chunk to the task's subscribers. last marks the final chunk.
+func (t *Task) AppendArtifact(artifactID string, parts []Part, last bool) {
+	found := false
+	for i := range t.Artifacts {
+		if t.Artifacts[i].ArtifactID == artifactID {
+			t.Artifacts[i].Parts = append(t.Artifacts[i].Parts, parts...)
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Artifacts = append(t.Artifacts, Artifact{ArtifactID: artifactID, Parts: append([]Part(nil), parts...)})
+	}
+	if t.emit != nil {
+		t.emit(StreamResponse{ArtifactUpdate: &TaskArtifactUpdateEvent{
+			TaskID: t.ID, ContextID: t.ContextID,
+			Artifact: Artifact{ArtifactID: artifactID, Parts: parts},
+			Append:   found, LastChunk: last,
+		}})
+	}
 }

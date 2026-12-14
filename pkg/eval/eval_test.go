@@ -616,3 +616,33 @@ func TestLoadDataset_RejectsEmptyMetadata(t *testing.T) {
 		t.Fatal("expected error for missing file")
 	}
 }
+
+// truncatingJudge answers like a reasoning model whose output cap ran
+// out while it was thinking: no text, stop reason max_tokens. It keeps
+// the cap it was given.
+type truncatingJudge struct{ maxTokens int }
+
+func (*truncatingJudge) Name() string                        { return "truncating" }
+func (*truncatingJudge) Capabilities() provider.Capabilities { return provider.Capabilities{} }
+func (*truncatingJudge) Stream(context.Context, provider.Request) (provider.StreamReader, error) {
+	return nil, provider.ErrUnsupported
+}
+func (p *truncatingJudge) Generate(_ context.Context, req provider.Request) (*provider.Response, error) {
+	p.maxTokens = *req.MaxTokens
+	return &provider.Response{
+		Message:    schema.Message{Role: schema.RoleAssistant},
+		StopReason: schema.StopReasonMaxTokens,
+	}, nil
+}
+
+func TestLLMJudge_TruncatedReplyIsAnError(t *testing.T) {
+	t.Parallel()
+	p := &truncatingJudge{}
+	_, err := eval.LLMJudge{Provider: p, Model: "x"}.Score(context.Background(), eval.Case{Input: "q"}, "a")
+	if err == nil || !strings.Contains(err.Error(), "MaxTokens") {
+		t.Fatalf("err = %v, want an error that names MaxTokens", err)
+	}
+	if p.maxTokens != 2048 {
+		t.Errorf("default cap sent = %d, want 2048", p.maxTokens)
+	}
+}

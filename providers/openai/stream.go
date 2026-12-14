@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 
 	"github.com/YasserCR/galdor/pkg/provider"
@@ -22,6 +21,9 @@ func (p *Provider) Stream(ctx context.Context, req provider.Request) (provider.S
 	if err := p.Capabilities().ValidateRequest(req); err != nil {
 		return nil, err
 	}
+	if p.api == APIResponses {
+		return p.streamResponses(ctx, req)
+	}
 	wire, err := buildRequestFor(req, true, p.completionTokens())
 	if err != nil {
 		return nil, err
@@ -31,7 +33,7 @@ func (p *Provider) Stream(ctx context.Context, req provider.Request) (provider.S
 		return nil, err
 	}
 
-	httpReq, err := p.newRequest(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(body))
+	httpReq, err := p.newRequest(ctx, "/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -202,15 +204,7 @@ func (r *streamReader) Recv(ctx context.Context) (provider.Event, error) {
 // per-call ctx is honored mid-read (not just between frames). The returned
 // func stops the watcher and must be called once the read returns.
 func (r *streamReader) watchCtx(ctx context.Context) func() {
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = r.body.Close()
-		case <-done:
-		}
-	}()
-	return func() { close(done) }
+	return watchBody(ctx, r.body)
 }
 
 // Close implements provider.StreamReader.
@@ -240,8 +234,9 @@ func (r *streamReader) handleChunk(c *chatChunk) {
 	if !r.started && (r.model != "" || len(c.Choices) > 0) {
 		r.started = true
 		r.pending = append(r.pending, provider.Event{
-			Type:  provider.EventMessageStart,
-			Model: r.model,
+			Type:       provider.EventMessageStart,
+			Model:      r.model,
+			ResponseID: c.ID,
 		})
 	}
 

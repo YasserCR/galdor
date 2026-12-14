@@ -5,7 +5,6 @@ import (
 	"reflect"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/YasserCR/galdor/pkg/graph"
@@ -23,7 +22,7 @@ import (
 //
 // Span layout:
 //
-//	galdor.graph.run               (BeforeRun → AfterRun)
+//	invoke_workflow                (BeforeRun → AfterRun)
 //	├── galdor.graph.node          (BeforeNode → AfterNode for node 1)
 //	├── galdor.graph.node          (...                       node 2)
 //	└── galdor.graph.node          (...                       node N)
@@ -31,19 +30,39 @@ import (
 // Spans from InstrumentProvider and InstrumentTool nest inside the
 // node span automatically because BeforeNode returns a ctx carrying
 // the node span.
-func TraceHooks[S any](tracer trace.Tracer) graph.Hooks[S] {
+func TraceHooks[S any](tracer trace.Tracer, opts ...TraceOption) graph.Hooks[S] {
 	if tracer == nil {
 		panic("observability: nil tracer")
+	}
+	cfg := traceOpts{}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	runName, runAttrs := spanName(OperationInvokeWorkflow, ""), []attribute.KeyValue{
+		attribute.String(AttrGenAIOperationName, OperationInvokeWorkflow),
+	}
+	if cfg.agentName != "" {
+		runName = spanName(OperationInvokeAgent, cfg.agentName)
+		runAttrs = []attribute.KeyValue{
+			attribute.String(AttrGenAIOperationName, OperationInvokeAgent),
+			attribute.String(AttrGenAIAgentName, cfg.agentName),
+		}
+		if cfg.agentDescription != "" {
+			runAttrs = append(runAttrs, attribute.String(AttrGenAIAgentDescription, cfg.agentDescription))
+		}
 	}
 
 	return graph.Hooks[S]{
 		BeforeRun: func(ctx context.Context, runID string, _ S) context.Context {
 			var zero S
 			ctx = WithRunID(ctx, runID)
-			ctx, span := tracer.Start(ctx, SpanGraphRun, trace.WithAttributes(
-				attribute.String(AttrGaldorRunID, runID),
-				attribute.String(AttrGaldorStateGo, reflect.TypeOf(zero).String()),
-			))
+			ctx = WithAgentName(ctx, cfg.agentName)
+			ctx, span := tracer.Start(ctx, runName, trace.WithSpanKind(trace.SpanKindInternal),
+				trace.WithAttributes(runAttrs...),
+				trace.WithAttributes(
+					attribute.String(AttrGaldorRunID, runID),
+					attribute.String(AttrGaldorStateGo, reflect.TypeOf(zero).String()),
+				))
 			return context.WithValue(ctx, runSpanKey{}, span)
 		},
 		AfterRun: func(ctx context.Context, _ string, _ S, err error) {
@@ -52,8 +71,7 @@ func TraceHooks[S any](tracer trace.Tracer) graph.Hooks[S] {
 				return
 			}
 			if err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
+				recordSpanError(span, err, errorType(err))
 			}
 			span.End()
 		},
@@ -71,8 +89,7 @@ func TraceHooks[S any](tracer trace.Tracer) graph.Hooks[S] {
 				return
 			}
 			if err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
+				recordSpanError(span, err, errorType(err))
 			}
 			span.End()
 		},
@@ -88,3 +105,23 @@ type (
 	runSpanKey  struct{}
 	nodeSpanKey struct{}
 )
+
+// TraceOption configures TraceHooks.
+type TraceOption func(*traceOpts)
+
+type traceOpts struct {
+	agentName        string
+	agentDescription string
+}
+
+// AsAgent marks the graph as an LLM-driven agent, such as the one
+// agent.NewReAct builds. The run span becomes "invoke_agent {name}" with
+// gen_ai.operation.name "invoke_agent" and gen_ai.agent.name, instead of
+// "invoke_workflow", and provider and tool spans inside the run carry the
+// agent name. description is optional.
+func AsAgent(name, description string) TraceOption {
+	return func(o *traceOpts) {
+		o.agentName = name
+		o.agentDescription = description
+	}
+}

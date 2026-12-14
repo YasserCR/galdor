@@ -1,95 +1,529 @@
 package okf
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
-	"github.com/YasserCR/galdor/pkg/memory"
+	yaml "go.yaml.in/yaml/v3"
 )
 
-// Producer side: rendering OKF back to disk. Marshal is the inverse of the
-// loader for one concept; WriteBundle writes a whole Bundle (concepts plus
-// the index.md / log.md reserved files). Together with Load/LoadBundle this
-// makes memory/okf a read-and-write OKF implementation, not just a reader.
+// Producer side: writing OKF back to disk. Marshal renders one concept and
+// WriteBundle writes a whole Bundle (concepts plus index.md and log.md).
 //
-// Round-trip fidelity covers the standard frontmatter fields (type, title,
-// description, tags, resource, timestamp), producer-defined extension keys
-// (§4.1 — carried under MetaExtraPrefix and written back, as the spec asks
-// of round-tripping consumers) and the body verbatim.
+// A concept that was read from a file keeps its frontmatter text:
+// MarshalConcept rewrites only the keys whose values changed and leaves
+// every other line as it was (§4), and keys it does not know stay in place
+// (§4.1). A concept built in code gets a fresh frontmatter block.
 
-// Marshal renders a concept document to its OKF markdown form: a YAML
-// frontmatter block followed by the body. It is the inverse of the loader:
-// standard fields first, then any producer-defined extension keys, sorted
-// for determinism.
-func Marshal(doc memory.Document) []byte {
-	var b strings.Builder
-	b.WriteString("---\n")
-	writeScalar(&b, "type", doc.Metadata[MetaType])
-	writeScalar(&b, "title", doc.Metadata[MetaTitle])
-	writeScalar(&b, "description", doc.Metadata[MetaDesc])
-	if tags := splitCSV(doc.Metadata[MetaTags]); len(tags) > 0 {
-		b.WriteString("tags: [")
-		b.WriteString(strings.Join(tags, ", "))
-		b.WriteString("]\n")
+// ErrNoType is returned by MarshalConcept for a concept without a type: such a
+// file would not be a concept (§3.2).
+var ErrNoType = errors.New("okf: concept has no type")
+
+// conceptKey describes how one defined frontmatter key is read from and
+// written to a Concept.
+type conceptKey struct {
+	name string
+	get  func(*Concept) any
+	enc  func(*Concept) *yaml.Node
+}
+
+// conceptKeys are the defined keys in the order a new file lists them.
+var conceptKeys = []conceptKey{
+	{"type", func(c *Concept) any { return c.Type }, func(c *Concept) *yaml.Node { return strNode(c.Type) }},
+	{"title", func(c *Concept) any { return c.Title }, func(c *Concept) *yaml.Node { return strNode(c.Title) }},
+	{"description", func(c *Concept) any { return c.Description }, func(c *Concept) *yaml.Node { return strNode(c.Description) }},
+	{"resource", func(c *Concept) any { return c.Resource }, func(c *Concept) *yaml.Node { return strNode(c.Resource) }},
+	{"tags", func(c *Concept) any { return c.Tags }, func(c *Concept) *yaml.Node { return strList(c.Tags) }},
+	{"status", func(c *Concept) any { return c.Status }, func(c *Concept) *yaml.Node { return strNode(c.Status) }},
+	{"superseded_by", func(c *Concept) any { return c.SupersededBy }, func(c *Concept) *yaml.Node { return strNode(c.SupersededBy) }},
+	{"generated", func(c *Concept) any { return c.Generated }, func(c *Concept) *yaml.Node { return generatedNode(c.Generated) }},
+	{"verified", func(c *Concept) any { return c.Verified }, func(c *Concept) *yaml.Node { return verifiedNode(c.Verified) }},
+	{"stale_after", func(c *Concept) any { return c.StaleAfter }, func(c *Concept) *yaml.Node { return strNode(c.StaleAfter) }},
+	{"runtime", func(c *Concept) any { return c.Runtime }, func(c *Concept) *yaml.Node { return strNode(c.Runtime) }},
+	{"parameters", func(c *Concept) any { return c.Parameters }, func(c *Concept) *yaml.Node { return parametersNode(c.Parameters) }},
+	{"computation", func(c *Concept) any { return c.Computation }, func(c *Concept) *yaml.Node { return strNode(c.Computation) }},
+	{"executor", func(c *Concept) any { return c.Executor }, func(c *Concept) *yaml.Node { return executorNode(c.Executor) }},
+	{"attester", func(c *Concept) any { return c.Attester }, func(c *Concept) *yaml.Node { return attesterNode(c.Attester) }},
+	{"sources", func(c *Concept) any { return c.Sources }, func(c *Concept) *yaml.Node { return sourcesNode(c.Sources) }},
+	{"usage_window", func(c *Concept) any { return c.UsageWindow }, func(c *Concept) *yaml.Node { return windowNode(c.UsageWindow) }},
+	{"timestamp", func(c *Concept) any { return c.Timestamp }, func(c *Concept) *yaml.Node { return strNode(c.Timestamp) }},
+}
+
+// MarshalConcept renders a concept as an OKF Markdown file: the
+// frontmatter block, then the body.
+func MarshalConcept(c *Concept) ([]byte, error) {
+	if strings.TrimSpace(c.Type) == "" {
+		return nil, ErrNoType
 	}
-	writeScalar(&b, "resource", doc.Metadata[MetaResource])
-	writeScalar(&b, "timestamp", doc.Metadata[MetaTimestamp])
-	for _, key := range extraKeys(doc.Metadata) {
-		val := doc.Metadata[MetaExtraPrefix+key]
-		if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
-			// Inline list form: written verbatim, reparses as a list.
-			b.WriteString(key)
-			b.WriteString(": ")
-			b.WriteString(val)
-			b.WriteString("\n")
+	var orig *Concept
+	if c.fm != nil && c.fm.state == fmOK {
+		orig, _ = decodeConcept(c.ID, c.fm)
+	}
+	var entries []fmEntry
+	for _, k := range conceptKeys {
+		e := fmEntry{key: k.name, node: k.enc(c)}
+		if orig != nil {
+			e.same = reflect.DeepEqual(normalize(k.get(orig)), normalize(k.get(c)))
+		}
+		entries = append(entries, e)
+	}
+	var origExt map[string]any
+	if orig != nil {
+		origExt = orig.Extensions
+	}
+	entries = append(entries, extensionEntries(origExt, c.Extensions, orig != nil)...)
+
+	var fm *frontmatter
+	if orig != nil {
+		fm = c.fm
+	}
+	raw, same, err := renderFrontmatter(fm, entries)
+	if err != nil {
+		return nil, err
+	}
+	var b strings.Builder
+	if same {
+		b.WriteString(fm.head)
+		b.WriteString(c.Body)
+		return []byte(b.String()), nil
+	}
+	b.WriteString(delim + "\n")
+	b.WriteString(raw)
+	b.WriteString(delim + "\n")
+	if orig == nil && !strings.HasPrefix(c.Body, "\n") {
+		b.WriteString("\n")
+	}
+	b.WriteString(c.Body)
+	if !strings.HasSuffix(c.Body, "\n") {
+		b.WriteString("\n")
+	}
+	return []byte(b.String()), nil
+}
+
+// extensionEntries pairs the extension keys a file had with the current
+// ones. A key the caller removed becomes an entry with no node.
+func extensionEntries(orig, cur map[string]any, haveOrig bool) []fmEntry {
+	keys := make(map[string]bool, len(orig)+len(cur))
+	for k := range orig {
+		keys[k] = true
+	}
+	for k := range cur {
+		keys[k] = true
+	}
+	out := make([]fmEntry, 0, len(keys))
+	for _, k := range sortedKeys(keys) {
+		v, present := cur[k]
+		e := fmEntry{key: k}
+		if present {
+			e.node = anyNode(v)
+		}
+		if haveOrig {
+			ov, had := orig[k]
+			e.same = had == present && reflect.DeepEqual(normalize(ov), normalize(v))
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// normalize maps empty values to nil so an empty slice or map compares
+// equal to an absent one.
+func normalize(v any) any {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return nil
+	}
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Map:
+		if rv.Len() == 0 {
+			return nil
+		}
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return nil
+		}
+	case reflect.String:
+		if rv.Len() == 0 {
+			return nil
+		}
+	}
+	return v
+}
+
+// fmEntry is one frontmatter key to render. node nil means the key is
+// absent; same means the value equals what the file already has.
+type fmEntry struct {
+	key  string
+	node *yaml.Node
+	same bool
+}
+
+// renderFrontmatter produces the text between the delimiter lines. With no
+// original block it encodes the entries in order. With one, it returns the
+// original text when nothing changed (same is true), and otherwise splices
+// only the changed keys into it.
+func renderFrontmatter(fm *frontmatter, entries []fmEntry) (string, bool, error) {
+	if fm == nil {
+		m := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		for _, e := range entries {
+			if e.node != nil {
+				m.Content = append(m.Content, keyNode(e.key), e.node)
+			}
+		}
+		if len(m.Content) == 0 {
+			return "", false, nil
+		}
+		s, err := encodeNode(m)
+		return s, false, err
+	}
+	byKey := make(map[string]fmEntry, len(entries))
+	changed := false
+	for _, e := range entries {
+		byKey[e.key] = e
+		if !e.same {
+			changed = true
+		}
+	}
+	if !changed {
+		return fm.raw, true, nil
+	}
+	if spliced, ok, err := splice(fm, entries, byKey); ok || err != nil {
+		return spliced, false, err
+	}
+	// The block cannot be edited line by line (a flow mapping, or keys
+	// sharing a line): rebuild it, keeping unchanged value nodes.
+	m := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	seen := make(map[string]bool)
+	for i := 0; i+1 < len(fm.node.Content); i += 2 {
+		k := fm.node.Content[i]
+		seen[k.Value] = true
+		e, known := byKey[k.Value]
+		switch {
+		case !known || e.same:
+			m.Content = append(m.Content, k, fm.node.Content[i+1])
+		case e.node != nil:
+			m.Content = append(m.Content, k, e.node)
+		}
+	}
+	for _, e := range entries {
+		if !seen[e.key] && e.node != nil {
+			m.Content = append(m.Content, keyNode(e.key), e.node)
+		}
+	}
+	s, err := encodeNode(m)
+	return s, false, err
+}
+
+// splice edits the original block line by line: each changed top-level key
+// has its lines replaced, removed keys lose theirs, new keys are appended,
+// and every other line (comments included) stays as written. ok is false
+// when the block's layout does not allow it.
+func splice(fm *frontmatter, entries []fmEntry, byKey map[string]fmEntry) (string, bool, error) {
+	m := fm.node
+	if m.Style&yaml.FlowStyle != 0 {
+		return "", false, nil
+	}
+	lines := strings.SplitAfter(fm.raw, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	type span struct {
+		key        string
+		start, end int // 0-based line range [start, end)
+	}
+	var spans []span
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k := m.Content[i]
+		if k.Line < 1 || k.Column != 1 {
+			return "", false, nil
+		}
+		if n := len(spans); n > 0 && spans[n-1].start >= k.Line-1 {
+			return "", false, nil
+		}
+		spans = append(spans, span{key: k.Value, start: k.Line - 1})
+	}
+	for i := range spans {
+		end := len(lines)
+		if i+1 < len(spans) {
+			end = spans[i+1].start
+		}
+		// Trailing blank and comment lines belong to the gap, not the key.
+		for end > spans[i].start+1 && isGapLine(lines[end-1]) {
+			end--
+		}
+		spans[i].end = end
+	}
+	var b strings.Builder
+	pos := 0
+	if len(spans) > 0 {
+		pos = spans[0].start
+	}
+	for _, l := range lines[:pos] {
+		b.WriteString(l)
+	}
+	seen := make(map[string]bool, len(spans))
+	for i, s := range spans {
+		seen[s.key] = true
+		e, known := byKey[s.key]
+		switch {
+		case !known || e.same:
+			for _, l := range lines[s.start:s.end] {
+				b.WriteString(l)
+			}
+		case e.node != nil:
+			text, err := encodePair(s.key, e.node)
+			if err != nil {
+				return "", false, err
+			}
+			b.WriteString(text)
+		}
+		gapEnd := len(lines)
+		if i+1 < len(spans) {
+			gapEnd = spans[i+1].start
+		}
+		for _, l := range lines[s.end:gapEnd] {
+			b.WriteString(l)
+		}
+	}
+	for _, e := range entries {
+		if seen[e.key] || e.node == nil {
 			continue
 		}
-		writeScalar(&b, key, val)
+		text, err := encodePair(e.key, e.node)
+		if err != nil {
+			return "", false, err
+		}
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteString("\n")
+		}
+		b.WriteString(text)
 	}
-	b.WriteString("---\n\n")
-	b.WriteString(strings.TrimRight(doc.Text, "\n"))
-	b.WriteString("\n")
-	return []byte(b.String())
+	return b.String(), true, nil
 }
 
-// extraKeys returns the producer-defined frontmatter keys carried in a
-// metadata map (without their MetaExtraPrefix), sorted.
-func extraKeys(meta map[string]string) []string {
-	var keys []string
-	for k := range meta {
-		if rest, ok := strings.CutPrefix(k, MetaExtraPrefix); ok {
-			keys = append(keys, rest)
+func isGapLine(l string) bool {
+	t := strings.TrimSpace(l)
+	return t == "" || (strings.HasPrefix(l, "#"))
+}
+
+// encodePair encodes one `key: value` entry.
+func encodePair(key string, v *yaml.Node) (string, error) {
+	m := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{keyNode(key), v}}
+	return encodeNode(m)
+}
+
+func encodeNode(n *yaml.Node) (string, error) {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(n); err != nil {
+		return "", fmt.Errorf("okf: encode frontmatter: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return "", fmt.Errorf("okf: encode frontmatter: %w", err)
+	}
+	return buf.String(), nil
+}
+
+// --- node builders ----------------------------------------------------------
+
+func keyNode(k string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k}
+}
+
+// strNode encodes a string, quoted when a plain scalar would read as a
+// number, boolean, timestamp or null (§4). Empty means absent.
+func strNode(s string) *yaml.Node {
+	if s == "" {
+		return nil
+	}
+	return anyNode(s)
+}
+
+func anyNode(v any) *yaml.Node {
+	n := &yaml.Node{}
+	if err := n.Encode(v); err != nil {
+		n = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: fmt.Sprint(v)}
+	}
+	return n
+}
+
+func strList(vs []string) *yaml.Node {
+	if len(vs) == 0 {
+		return nil
+	}
+	n := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+	for _, v := range vs {
+		n.Content = append(n.Content, anyNode(v))
+	}
+	return n
+}
+
+// mapping builds a mapping from ordered pairs (nil values skipped) followed
+// by extension keys, sorted.
+func mapping(flow bool, pairs []pair, ext map[string]any) *yaml.Node {
+	m := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	if flow {
+		m.Style = yaml.FlowStyle
+	}
+	for _, p := range pairs {
+		if p.v != nil {
+			m.Content = append(m.Content, keyNode(p.k), p.v)
 		}
 	}
-	sort.Strings(keys)
-	return keys
+	for _, k := range sortedKeys(ext) {
+		m.Content = append(m.Content, keyNode(k), anyNode(ext[k]))
+	}
+	return m
 }
 
-// WriteBundle writes an entire bundle under root as OKF markdown: one file
-// per concept (at concept_id + ".md", creating directories as needed), plus
-// each directory's index.md and log.md when the bundle carries them.
-// Synthesized indexes are not written (they hold no on-disk state). It is
-// the inverse of LoadBundle for the standard fields.
+// flowable reports whether a small mapping can be written in flow style
+// ({ by, at }): its extension values, if any, are all scalars.
+func flowable(ext map[string]any) bool {
+	for _, v := range ext {
+		switch v.(type) {
+		case string, bool, int64, float64, nil:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+type pair struct {
+	k string
+	v *yaml.Node
+}
+
+func generatedNode(g *Generated) *yaml.Node {
+	if g == nil {
+		return nil
+	}
+	return mapping(flowable(g.Extensions), []pair{{"by", strNode(g.By)}, {"at", strNode(g.At)}}, g.Extensions)
+}
+
+func verifiedNode(vs []Verification) *yaml.Node {
+	if len(vs) == 0 {
+		return nil
+	}
+	n := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, v := range vs {
+		n.Content = append(n.Content, mapping(flowable(v.Extensions), []pair{{"by", strNode(v.By)}, {"at", strNode(v.At)}}, v.Extensions))
+	}
+	return n
+}
+
+func windowNode(w *Window) *yaml.Node {
+	if w == nil {
+		return nil
+	}
+	return mapping(flowable(w.Extensions), []pair{{"from", strNode(w.From)}, {"to", strNode(w.To)}}, w.Extensions)
+}
+
+func sourcesNode(ss []Source) *yaml.Node {
+	if len(ss) == 0 {
+		return nil
+	}
+	n := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, s := range ss {
+		var count *yaml.Node
+		if s.UsageCount != nil {
+			count = anyNode(*s.UsageCount)
+		}
+		n.Content = append(n.Content, mapping(false, []pair{
+			{"id", strNode(s.ID)},
+			{"resource", strNode(s.Resource)},
+			{"title", strNode(s.Title)},
+			{"author", strNode(s.Author)},
+			{"usage_count", count},
+			{"last_modified", strNode(s.LastModified)},
+			{"usage_window", windowNode(s.UsageWindow)},
+		}, s.Extensions))
+	}
+	return n
+}
+
+func parametersNode(ps []Parameter) *yaml.Node {
+	if len(ps) == 0 {
+		return nil
+	}
+	n := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, p := range ps {
+		var req *yaml.Node
+		if p.Required {
+			req = anyNode(true)
+		}
+		n.Content = append(n.Content, mapping(flowable(p.Extensions), []pair{
+			{"name", strNode(p.Name)}, {"type", strNode(p.Type)}, {"required", req},
+		}, p.Extensions))
+	}
+	return n
+}
+
+func executorNode(e *Executor) *yaml.Node {
+	if e == nil {
+		return nil
+	}
+	return mapping(false, []pair{{"resource", strNode(e.Resource)}, {"receipt", strList(e.Receipt)}}, e.Extensions)
+}
+
+func attesterNode(a *Attester) *yaml.Node {
+	if a == nil {
+		return nil
+	}
+	return mapping(false, []pair{{"resource", strNode(a.Resource)}}, a.Extensions)
+}
+
+// scalarText renders a plain scalar extension value for metadata.
+func scalarText(v any) string {
+	switch t := v.(type) {
+	case bool:
+		return strconv.FormatBool(t)
+	case int64:
+		return strconv.FormatInt(t, 10)
+	case float64:
+		return strconv.FormatFloat(t, 'g', -1, 64)
+	}
+	return fmt.Sprint(v)
+}
+
+// --- whole bundles ----------------------------------------------------------
+
+// WriteBundle writes the bundle under root: one file per concept (at its id
+// plus ".md", creating directories as needed), and each index.md and log.md
+// the bundle holds. Synthesized indexes are not written. Assets and
+// non-concept Markdown files are not part of a Bundle's content, so
+// writing over the directory the bundle was read from leaves them as they
+// are.
 func WriteBundle(root string, b *Bundle) error {
-	for _, doc := range b.Concepts {
-		id := doc.Metadata[MetaConceptID]
-		if id == "" {
-			id = doc.ID
+	for _, c := range b.conceptsToWrite() {
+		data, err := MarshalConcept(c)
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.ID, err)
 		}
-		if err := writeFile(root, id+".md", Marshal(doc)); err != nil {
+		if err := writeFile(root, c.ID+".md", data); err != nil {
 			return err
 		}
 	}
-	for dir, idx := range b.Indexes {
-		if err := writeFile(root, path.Join(dir, "index.md"), marshalIndex(idx)); err != nil {
+	for _, dir := range sortedKeys(b.Indexes) {
+		data, err := marshalIndex(b.Indexes[dir])
+		if err != nil {
+			return fmt.Errorf("%s: %w", path.Join(dir, "index.md"), err)
+		}
+		if err := writeFile(root, path.Join(dir, "index.md"), data); err != nil {
 			return err
 		}
 	}
-	for dir, lg := range b.Logs {
-		if err := writeFile(root, path.Join(dir, "log.md"), marshalLog(lg)); err != nil {
+	for _, dir := range sortedKeys(b.Logs) {
+		if err := writeFile(root, path.Join(dir, "log.md"), marshalLog(b.Logs[dir])); err != nil {
 			return err
 		}
 	}
@@ -108,30 +542,61 @@ func writeFile(root, rel string, data []byte) error {
 	return os.WriteFile(p, data, 0o644) // #nosec G306 -- 0644 is correct; OKF concepts are git-committed shareable markdown, not secrets
 }
 
-// marshalIndex renders an index.md. Frontmatter is written only for the
-// bundle root — the only place the spec permits it (§11) — carrying
-// okf_version plus any title/description the loaded file really had.
-// Non-root indexes are body-only, per §6.
-func marshalIndex(idx Index) []byte {
+// marshalIndex renders an index.md. Only the bundle root carries
+// frontmatter (§8). An existing root block is kept as written, with only
+// changed metadata keys rewritten, as §8.1 requires of regenerators.
+func marshalIndex(idx Index) ([]byte, error) {
 	var b strings.Builder
-	isRoot := idx.Dir == ""
-	if isRoot && (idx.Version != "" || idx.fmTitle != "" || idx.fmDesc != "") {
-		b.WriteString("---\n")
-		writeScalar(&b, okfVersionKey, idx.Version)
-		writeScalar(&b, "title", idx.fmTitle)
-		writeScalar(&b, "description", idx.fmDesc)
-		b.WriteString("---\n\n")
+	if idx.Dir == "" && (idx.fm.state == fmInvalid || idx.fm.state == fmDuplicate) && idx.fm.head != "" {
+		// A block this package cannot read is still the bundle's to keep.
+		b.WriteString(idx.fm.head)
+		b.WriteString("\n")
+	} else if idx.Dir == "" {
+		raw, same, err := indexFrontmatter(idx)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case same:
+			b.WriteString(idx.fm.head)
+			b.WriteString("\n")
+		case raw != "":
+			b.WriteString(delim + "\n" + raw + delim + "\n\n")
+		}
 	}
 	b.WriteString(strings.TrimRight(idx.Body, "\n"))
 	b.WriteString("\n")
-	return []byte(b.String())
+	return []byte(b.String()), nil
 }
 
-// marshalLog renders a log.md in §7's date-grouped form: `## YYYY-MM-DD`
-// headings (in entry order, which convention keeps newest first), each
-// followed by its `* **Kind**: text` list items. Entries without a
-// timestamp are written before any date heading; an entry carrying a full
-// datetime is grouped under its date part.
+func indexFrontmatter(idx Index) (string, bool, error) {
+	title := idx.Title
+	var fm *frontmatter
+	var orig Index
+	if idx.fm.state == fmOK {
+		fm = &idx.fm
+		orig = parseIndex("", idx.fm.head)
+	}
+	if title == dirTitle(idx.Dir) && (fm == nil || orig.Title == dirTitle(idx.Dir)) {
+		// The derived display title, not one the file declared.
+		title = ""
+		orig.Title = ""
+	}
+	entries := make([]fmEntry, 0, 4+len(orig.Extensions)+len(idx.Extensions))
+	entries = append(entries,
+		fmEntry{key: okfVersionKey, node: strNode(idx.Version), same: fm != nil && orig.Version == idx.Version},
+		fmEntry{key: "title", node: strNode(title), same: fm != nil && orig.Title == title},
+		fmEntry{key: "description", node: strNode(idx.Description), same: fm != nil && orig.Description == idx.Description},
+		fmEntry{key: "license", node: strNode(idx.License), same: fm != nil && orig.License == idx.License},
+	)
+	entries = append(entries, extensionEntries(orig.Extensions, idx.Extensions, fm != nil)...)
+	return renderFrontmatter(fm, entries)
+}
+
+// marshalLog renders a log.md in §9's form: `## YYYY-MM-DD` headings in
+// entry order (newest first by convention), each followed by its
+// `* **Kind**: text` items. Entries without a date come first; an entry
+// with a full date-time is grouped under its date.
 func marshalLog(lg Log) []byte {
 	var b strings.Builder
 	b.WriteString("# Update Log\n")
@@ -156,40 +621,23 @@ func marshalLog(lg Log) []byte {
 	return []byte(b.String())
 }
 
-// dateOf reduces an ISO-8601 timestamp to its YYYY-MM-DD date part, or ""
-// when the value doesn't start with one.
+// dateOf reduces a timestamp to its YYYY-MM-DD date, or "".
 func dateOf(ts string) string {
-	if len(ts) >= 10 && isoDateRe.MatchString(ts[:10]) {
+	if len(ts) >= 10 && dateRe.MatchString(ts[:10]) {
 		return ts[:10]
 	}
 	return ""
 }
 
-// writeScalar appends a `key: value` line, quoting the value only when a
-// bare YAML plain scalar would be ambiguous. Empty values are skipped.
-func writeScalar(b *strings.Builder, key, value string) {
-	if value == "" {
-		return
+// sortedKeys returns a map's keys sorted, for deterministic output.
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
 	}
-	b.WriteString(key)
-	b.WriteString(": ")
-	b.WriteString(yamlScalar(value))
-	b.WriteString("\n")
+	sort.Strings(keys)
+	return keys
 }
 
-// yamlScalar returns value as a YAML scalar, single-quoting it when it
-// contains characters that a plain scalar cannot safely carry (a colon that
-// could start a mapping, list/flow indicators, comment markers) or a
-// leading digit that a parser might coerce to a number or date.
-func yamlScalar(value string) string {
-	// A comma is deliberately absent: in YAML block context (where these
-	// scalars live) it needs no quoting, and the OKF fixtures keep such
-	// descriptions bare.
-	needsQuote := strings.ContainsAny(value, ":#[]{}&*!|>'\"%@`") ||
-		strings.HasPrefix(value, " ") || strings.HasSuffix(value, " ") ||
-		(value[0] >= '0' && value[0] <= '9')
-	if !needsQuote {
-		return value
-	}
-	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
-}
+// itoa converts a small non-negative int to its decimal string.
+func itoa(n int) string { return strconv.Itoa(n) }

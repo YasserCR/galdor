@@ -147,8 +147,10 @@ type LLMJudge struct {
 	// that counts as a pass. Default 0.7.
 	PassThreshold float64
 
-	// MaxTokens caps the judge's reply length. Default 32 — enough
-	// for "85" plus a short rationale.
+	// MaxTokens caps the judge's output, reasoning included. Default
+	// 2048: the reply is a number, but a reasoning model thinks before it
+	// answers. A judge that runs out of tokens before answering makes
+	// Score return an error, not a zero score.
 	MaxTokens int
 }
 
@@ -168,7 +170,7 @@ func (j LLMJudge) Score(ctx context.Context, c Case, actual string) (Score, erro
 	}
 	maxTok := j.MaxTokens
 	if maxTok <= 0 {
-		maxTok = 32
+		maxTok = judgecall.DefaultMaxTokens
 	}
 
 	sys := strings.TrimSpace(`You are an evaluation judge. Read the candidate answer and rate it on a 0..100 scale where:

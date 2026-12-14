@@ -38,47 +38,48 @@ func (s *Store) OverallStats(ctx context.Context) (Stats, error) {
 	return foldStats(rows, "")
 }
 
-// StatsByProvider returns one Stats row per distinct
-// galdor.provider.name attribute. Spans without a provider
-// attribute (e.g. graph or tool spans) are excluded so the per-
-// provider rollup doesn't dilute the latency percentiles.
+// StatsByProvider returns one Stats row per distinct provider
+// (gen_ai.provider.name, or galdor.provider.name on runs recorded by
+// earlier versions). Only provider spans count, so graph and tool spans
+// don't dilute the latency percentiles.
 func (s *Store) StatsByProvider(ctx context.Context) ([]Stats, error) {
-	return s.groupedStats(ctx, "galdor.provider.name", "galdor.provider.generate", "galdor.provider.stream")
+	return s.groupedStats(ctx, "gen_ai.provider.name", "galdor.provider.name")
 }
 
 // StatsByModel returns one Stats row per distinct
 // gen_ai.request.model attribute. Same exclusion semantics as
 // StatsByProvider.
 func (s *Store) StatsByModel(ctx context.Context) ([]Stats, error) {
-	return s.groupedStats(ctx, "gen_ai.request.model", "galdor.provider.generate", "galdor.provider.stream")
+	return s.groupedStats(ctx, "gen_ai.request.model", "")
 }
 
-// groupedStats walks every span whose name is in spanNames, extracts
-// the value of attrKey from its attributes JSON, and folds the spans
-// into per-key Stats. The fold is done in Go rather than SQL because
-// computing latency percentiles in SQLite without window functions
-// would require either NTILE gymnastics or a recursive CTE for each
-// group; the row count we're working with here is tiny.
-func (s *Store) groupedStats(ctx context.Context, attrKey string, spanNames ...string) ([]Stats, error) {
-	if len(spanNames) == 0 {
-		return nil, nil
+// Names of provider spans recorded before galdor followed the GenAI
+// semantic conventions; current ones are recognized by their
+// gen_ai.operation.name.
+var legacyProviderSpans = map[string]bool{
+	"galdor.provider.generate": true,
+	"galdor.provider.stream":   true,
+}
+
+// isProviderSpan reports whether a stored span is a model call.
+func isProviderSpan(name, attrs string) bool {
+	if op, ok := extractAttr(attrs, "gen_ai.operation.name"); ok {
+		return op == "chat"
 	}
-	// Build the IN clause dynamically.
-	placeholders := ""
-	args := make([]any, 0, len(spanNames))
-	for i, n := range spanNames {
-		if i > 0 {
-			placeholders += ","
-		}
-		placeholders += "?"
-		args = append(args, n)
-	}
-	q := fmt.Sprintf(`
+	return legacyProviderSpans[name]
+}
+
+// groupedStats walks every provider span, takes the value of attrKey
+// (or fallbackKey when attrKey is absent) from its attributes JSON, and
+// folds the spans into per-key Stats. The fold is done in Go rather than
+// SQL because computing latency percentiles in SQLite without window
+// functions would require either NTILE gymnastics or a recursive CTE for
+// each group; the row count we're working with here is tiny.
+func (s *Store) groupedStats(ctx context.Context, attrKey, fallbackKey string) ([]Stats, error) {
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT name, attrs_json, status_code,
 		       end_time_unix_nano - start_time_unix_nano AS dur
-		FROM spans
-		WHERE name IN (%s)`, placeholders)
-	rows, err := s.db.QueryContext(ctx, q, args...)
+		FROM spans`)
 	if err != nil {
 		return nil, fmt.Errorf("store: grouped stats: %w", err)
 	}
@@ -90,7 +91,13 @@ func (s *Store) groupedStats(ctx context.Context, attrKey string, spanNames ...s
 		if err := rows.Scan(&r.name, &r.attrs, &r.status, &r.duration); err != nil {
 			return nil, err
 		}
+		if !isProviderSpan(r.name, r.attrs) {
+			continue
+		}
 		key, ok := extractAttr(r.attrs, attrKey)
+		if (!ok || key == "") && fallbackKey != "" {
+			key, ok = extractAttr(r.attrs, fallbackKey)
+		}
 		if !ok || key == "" {
 			continue
 		}

@@ -26,6 +26,10 @@ type Config struct {
 	//
 	//   "anthropic" | "openai" | "google" | "bedrock"
 	//
+	// "openai-responses" is providers/openai over the Responses API
+	// (openai.APIResponses), for OpenAI models that need it to combine
+	// function tools with reasoning.
+	//
 	// OpenAI-compatible aliases (resolve to providers/openai with a
 	// preset BaseURL):
 	//
@@ -74,6 +78,14 @@ func New(cfg Config) (provider.Provider, error) {
 			APIKey:     cfg.APIKey,
 			BaseURL:    cfg.BaseURL,
 			HTTPClient: cfg.HTTPClient,
+		})
+
+	case "openai-responses":
+		return openai.New(openai.Config{
+			APIKey:     cfg.APIKey,
+			BaseURL:    cfg.BaseURL,
+			HTTPClient: cfg.HTTPClient,
+			API:        openai.APIResponses,
 		})
 
 	case "google":

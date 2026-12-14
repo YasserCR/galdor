@@ -99,6 +99,9 @@ func executeOne(ctx context.Context, reg *Registry, c schema.ToolCall) Result {
 		res.Err = fmt.Errorf("%w: %q", ErrUnknownTool, c.Name)
 		return res
 	}
+	if c.ID != "" {
+		ctx = WithCallID(ctx, c.ID)
+	}
 	output, err := safeExecute(ctx, t, c.Arguments)
 	if err != nil {
 		res.Err = err

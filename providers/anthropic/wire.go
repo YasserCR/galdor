@@ -18,15 +18,33 @@ type messageRequest struct {
 	Tools         []wireTool        `json:"tools,omitempty"`
 	ToolChoice    *wireToolChoice   `json:"tool_choice,omitempty"`
 	Thinking      *wireThinking     `json:"thinking,omitempty"`
+	OutputConfig  *wireOutputConfig `json:"output_config,omitempty"`
 	Metadata      *wireMetadata     `json:"metadata,omitempty"`
 }
 
-// wireThinking enables Anthropic extended thinking. Type is "enabled";
-// BudgetTokens caps the reasoning tokens and must be >= 1024 and less
-// than max_tokens.
+// wireThinking configures thinking. Type "adaptive" lets the model decide
+// how much to think (depth is set by output_config.effort), and Display
+// "summarized" returns readable reasoning instead of empty thinking text.
+// Type "enabled" is the budget form older models take: BudgetTokens caps
+// the reasoning tokens and must be >= 1024 and less than max_tokens.
 type wireThinking struct {
 	Type         string `json:"type"`
-	BudgetTokens int    `json:"budget_tokens"`
+	BudgetTokens int    `json:"budget_tokens,omitempty"`
+	Display      string `json:"display,omitempty"`
+}
+
+// wireOutputConfig carries the effort level and the native structured
+// output format.
+type wireOutputConfig struct {
+	Effort string            `json:"effort,omitempty"`
+	Format *wireOutputFormat `json:"format,omitempty"`
+}
+
+// wireOutputFormat constrains the reply to a JSON schema; the JSON arrives
+// as the text content.
+type wireOutputFormat struct {
+	Type   string          `json:"type"`
+	Schema json.RawMessage `json:"schema"`
 }
 
 type wireSystemBlock struct {
@@ -72,6 +90,21 @@ type wireContentBlock struct {
 	IsError   bool               `json:"is_error,omitempty"`
 
 	CacheControl *wireCacheControl `json:"cache_control,omitempty"`
+}
+
+// MarshalJSON always sends a thinking block's "thinking" field, even when
+// it is empty: models that omit their reasoning text return blocks with
+// an empty "thinking", and the API rejects such a block sent back
+// without the field.
+func (b wireContentBlock) MarshalJSON() ([]byte, error) {
+	type plain wireContentBlock
+	if b.Type != "thinking" {
+		return json.Marshal(plain(b))
+	}
+	return json.Marshal(struct {
+		plain
+		Thinking string `json:"thinking"`
+	}{plain(b), b.Thinking})
 }
 
 type wireImageSource struct {

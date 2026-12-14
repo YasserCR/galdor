@@ -233,10 +233,11 @@ func TestBuildRequest_Reasoning(t *testing.T) {
 		t.Error("sampling params should be preserved when reasoning is off")
 	}
 
-	// On, no budget: floor to 1024, max_tokens grown, temp/top_p dropped.
+	// On, no budget, on a budget-only model: floor to 1024, max_tokens
+	// grown, temp/top_p dropped.
 	mt := 512
 	on, err := buildRequest(provider.Request{
-		Model:       "m",
+		Model:       "claude-haiku-4-5",
 		MaxTokens:   &mt,
 		Temperature: &temp,
 		TopP:        &topP,
@@ -257,7 +258,7 @@ func TestBuildRequest_Reasoning(t *testing.T) {
 
 	// On, explicit budget honored.
 	on2, _ := buildRequest(provider.Request{
-		Model:     "m",
+		Model:     "claude-haiku-4-5",
 		Reasoning: &provider.ReasoningConfig{Enabled: true, Budget: 8000},
 	}, false)
 	if on2.Thinking.BudgetTokens != 8000 {

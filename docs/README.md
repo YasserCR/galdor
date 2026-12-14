@@ -17,15 +17,19 @@ One page per package. Each follows the same shape: what it's for, the core types
 - [Schema](concepts/schema.md) — `pkg/schema`: `Message`, `ToolCall`, `ToolDef`, `StopReason`, the data model that flows between every layer.
 - [Tool](concepts/tool.md) — `pkg/tool`: generic `Tool[In, Out]`, `Registry`, `ExecuteCalls`, builtins.
 - [Graph](concepts/graph.md) — `pkg/graph`: `Graph[S]`, nodes, routers, checkpoints, interrupt/resume, hooks.
-- [Agent](concepts/agent.md) — `pkg/agent`: `agent.Run`, `NewReAct`, `NewPlanAndExecute`.
+- [Agent](concepts/agent.md) — `pkg/agent`: `agent.Run`, `NewReAct`, `NewPlanAndExecute`; compaction, token budgets, tool approvals, client tools, streaming.
+- [Compact](concepts/compact.md) — `pkg/compact`: keep long conversations inside the context window with a window or a model-written summary.
+- [Skill](concepts/skill.md) — `pkg/skill`: load Agent Skills (`SKILL.md`) and offer them to a model on demand.
 - [Guardrail](concepts/guardrail.md) — `pkg/guardrail`: input/output guards, deterministic and LLM-as-judge.
 - [Memory](concepts/memory.md) — `pkg/memory`: short-term windows, long-term stores, chunkers, retrievers.
-- [OKF](concepts/okf.md) — `memory/okf`: a git-versioned markdown knowledge backend — BM25 store, link graph, progressive-disclosure browsing, and agent tools.
+- [OKF](concepts/okf.md) — `memory/okf`: Open Knowledge Format v0.3 bundles — BM25 store, trust and lifecycle, attested computations, link graph, progressive-disclosure browsing, agent tools, and a validator.
 - [Embedder](concepts/embedder.md) — `pkg/embedder`: generic HTTP client for self-hosted embedding servers (TEI, Infinity, vLLM-embeddings).
 - [Observability](concepts/observability.md) — `pkg/observability`: OTel-native spans, SQLite store, `galdor ui`.
 - [Council](concepts/council.md) — `pkg/council`: Supervisor and Swarm multi-agent patterns.
 - [MCP](concepts/mcp.md) — `pkg/mcp`: Anthropic Model Context Protocol client and server.
-- [A2A](concepts/a2a.md) — `pkg/a2a`: Google Agent-to-Agent protocol client and server.
+- [A2A](concepts/a2a.md) — `pkg/a2a`: Agent2Agent protocol 1.0 client and server, with streaming.
+- [AG-UI](concepts/agui.md) — `pkg/agui`: serve an agent to AG-UI 1.0 front ends over server-sent events.
+- [Temporal agent](concepts/temporalagent.md) — `temporalagent`: run an agent as a durable Temporal workflow.
 - [Eval](concepts/eval.md) — `pkg/eval`: in-tree eval framework with LLM-as-judge.
 - [Replay](concepts/replay.md) — `pkg/replay`: record real runs to fixtures and re-run them deterministically.
 - [Spellbook](concepts/spellbook.md) — `pkg/spellbook`: prompt management.

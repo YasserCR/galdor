@@ -192,6 +192,32 @@ func TestGenerate_ToolCallsInResponse(t *testing.T) {
 	}
 }
 
+// OpenAI reports a bad API key as a 401 whose body carries the generic
+// "invalid_request_error" type; the status and the code must still win.
+func TestGenerate_401InvalidRequestTypeStaysAuth(t *testing.T) {
+	t.Parallel()
+	bodies := []string{
+		`{"error":{"message":"Incorrect API key provided: sk-inval****0000.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}`,
+		`{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","param":null,"code":null}}`,
+	}
+	for _, body := range bodies {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, body)
+		}))
+		p := newTestProvider(t, srv)
+		_, err := p.Generate(context.Background(), provider.Request{
+			Model:    "gpt-4o-mini",
+			Messages: []schema.Message{schema.UserMessage("hi")},
+		})
+		srv.Close()
+		if !errors.Is(err, provider.ErrAuth) {
+			t.Errorf("body %s: err = %v, want ErrAuth", body, err)
+		}
+	}
+}
+
 func TestGenerate_401NormalizedToAuth(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

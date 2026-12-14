@@ -15,9 +15,11 @@ import (
 )
 
 // NewSSETransport returns a Transport that runs an HTTP server bound
-// to addr and speaks the MCP "HTTP+SSE" transport (the default before
-// the 2024-11-05 spec revision; still the only thing many clients
-// understand). Two routes are mounted:
+// to addr and speaks the MCP "HTTP+SSE" transport of the 2024-11-05
+// revision, for clients that speak nothing newer. The specification
+// deprecates this transport: prefer NewStreamableHTTPTransport for new
+// servers. It carries handshake-based clients only. Two routes are
+// mounted:
 //
 //   - GET  /sse       — clients open a Server-Sent Events stream here.
 //     The first frame is an `endpoint` event whose data is the URL

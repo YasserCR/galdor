@@ -3,6 +3,7 @@ package bedrock
 import (
 	"context"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -60,27 +61,58 @@ type streamReader struct {
 	stopped      bool
 	closed       bool
 
-	// reasoning accumulates streamed reasoningContent deltas so they can
-	// ride the terminal MessageStop as a thinking part; the live stream
-	// stays clean.
-	reasoning strings.Builder
-	signature strings.Builder
+	// reasoning accumulates streamed reasoningContent deltas by content
+	// block index, so each block rides the terminal MessageStop as its own
+	// thinking part with its own signature; the live stream stays clean.
+	reasoning map[int32]*reasoningBlock
 }
 
-// stopMessage builds the terminal assistant Message carrying any
-// accumulated reasoning, or nil when none was streamed.
+// reasoningBlock is one streamed reasoning block.
+type reasoningBlock struct {
+	text      strings.Builder
+	signature strings.Builder
+	redacted  []byte
+}
+
+// block returns the reasoning block at idx, creating it on first use.
+func (r *streamReader) block(idx int32) *reasoningBlock {
+	if r.reasoning == nil {
+		r.reasoning = map[int32]*reasoningBlock{}
+	}
+	b, ok := r.reasoning[idx]
+	if !ok {
+		b = &reasoningBlock{}
+		r.reasoning[idx] = b
+	}
+	return b
+}
+
+// stopMessage builds the terminal assistant Message carrying the
+// streamed reasoning blocks in order, or nil when none was streamed.
 func (r *streamReader) stopMessage() *schema.Message {
-	if r.reasoning.Len() == 0 {
+	idxs := make([]int32, 0, len(r.reasoning))
+	for i := range r.reasoning {
+		idxs = append(idxs, i)
+	}
+	sort.Slice(idxs, func(a, b int) bool { return idxs[a] < idxs[b] })
+	var parts []schema.ContentPart
+	for _, i := range idxs {
+		b := r.reasoning[i]
+		switch {
+		case len(b.redacted) > 0:
+			parts = append(parts, redactedPart(b.redacted))
+		case b.text.Len() > 0 || b.signature.Len() > 0:
+			parts = append(parts, schema.ContentPart{
+				Type:      schema.ContentTypeThinking,
+				Text:      b.text.String(),
+				Signature: b.signature.String(),
+			})
+		}
+	}
+	if len(parts) == 0 {
 		return nil
 	}
-	return &schema.Message{
-		Role: schema.RoleAssistant,
-		Content: []schema.ContentPart{{
-			Type:      schema.ContentTypeThinking,
-			Text:      r.reasoning.String(),
-			Signature: r.signature.String(),
-		}},
-	}
+	return &schema.Message{Role: schema.RoleAssistant, Content: parts}
 }
 
 // toolBlockState tracks the id+name of a tool_use block across
@@ -215,11 +247,14 @@ func (r *streamReader) handleEvent(ev brtypes.ConverseStreamOutput) {
 			})
 		case *brtypes.ContentBlockDeltaMemberReasoningContent:
 			// Accumulate reasoning; do not forward it on the live stream.
+			b := r.block(aws.ToInt32(e.Value.ContentBlockIndex))
 			switch rc := d.Value.(type) {
 			case *brtypes.ReasoningContentBlockDeltaMemberText:
-				r.reasoning.WriteString(rc.Value)
+				b.text.WriteString(rc.Value)
 			case *brtypes.ReasoningContentBlockDeltaMemberSignature:
-				r.signature.WriteString(rc.Value)
+				b.signature.WriteString(rc.Value)
+			case *brtypes.ReasoningContentBlockDeltaMemberRedactedContent:
+				b.redacted = append(b.redacted, rc.Value...)
 			}
 		case *brtypes.ContentBlockDeltaMemberToolUse:
 			idx := aws.ToInt32(e.Value.ContentBlockIndex)

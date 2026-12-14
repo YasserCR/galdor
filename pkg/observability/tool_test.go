@@ -44,13 +44,13 @@ func TestInstrumentTool_HappyPath(t *testing.T) {
 	}
 	_ = tp.ForceFlush(context.Background())
 	spans := exp.GetSpans()
-	if len(spans) != 1 || spans[0].Name != SpanToolExecute {
+	if len(spans) != 1 || spans[0].Name != "execute_tool add" {
 		t.Fatalf("spans = %+v", spans)
 	}
 	if !hasAttr(spans[0].Attributes, AttrGenAIToolName, "add") {
 		t.Errorf("missing tool name attr")
 	}
-	if !hasIntAttr(spans[0].Attributes, AttrGenAIToolInputSize, len(`{"a":2,"b":3}`)) {
+	if !hasIntAttr(spans[0].Attributes, AttrGaldorToolInputSize, len(`{"a":2,"b":3}`)) {
 		t.Errorf("missing input size attr")
 	}
 }

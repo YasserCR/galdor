@@ -1,0 +1,30 @@
+{
+  "name": "diff-review",
+  "version": "1",
+  "cases": [
+    {
+      "id": "sql-injection",
+      "input": "testdata/diffs/sql-injection.diff",
+      "expected": "High: store/users.go line 34 builds the SQL query with fmt.Sprintf from prefix, which allows SQL injection; it should use a placeholder.",
+      "metadata": {"file": "store/users.go", "line": "34", "severity": "high"}
+    },
+    {
+      "id": "ignored-commit",
+      "input": "testdata/diffs/ignored-commit.diff",
+      "expected": "High: billing/invoice.go line 28 discards the error from tx.Commit, so a failed commit is reported as success and the invoice is marked final without its ledger entry.",
+      "metadata": {"file": "billing/invoice.go", "line": "28", "severity": "high"}
+    },
+    {
+      "id": "map-race",
+      "input": "testdata/diffs/map-race.diff",
+      "expected": "High: cache/warm.go line 36 writes c.prices from several goroutines without holding c.mu, a data race on a map.",
+      "metadata": {"file": "cache/warm.go", "line": "36", "severity": "high"}
+    },
+    {
+      "id": "clean",
+      "input": "testdata/diffs/clean.diff",
+      "expected": "No problems: the new query uses a placeholder, and its error is wrapped and returned.",
+      "metadata": {"clean": "yes"}
+    }
+  ]
+}

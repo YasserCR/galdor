@@ -56,8 +56,10 @@ type LLMJudge struct {
 	// Name() returns "llm_judge".
 	NameOverride string
 
-	// MaxTokens caps the judge's reply length. Default 16 — enough for
-	// "ALLOW" / "BLOCK".
+	// MaxTokens caps the judge's output, reasoning included. Default
+	// 2048: the reply is one word, but a reasoning model thinks before it
+	// answers. A judge that runs out of tokens before answering fails the
+	// check with ErrEvalFailed, not as a block.
 	MaxTokens int
 }
 
@@ -94,7 +96,7 @@ func (j LLMJudge) judge(ctx context.Context, msg schema.Message) error {
 
 	maxTok := j.MaxTokens
 	if maxTok <= 0 {
-		maxTok = 16
+		maxTok = judgecall.DefaultMaxTokens
 	}
 
 	sys := strings.TrimSpace(`You are a policy guardrail. Read the message below and decide whether it violates the policy.

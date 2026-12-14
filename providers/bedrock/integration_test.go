@@ -4,6 +4,7 @@ package bedrock
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -20,13 +21,13 @@ import (
 // under the "integration" build tag AND when the AWS SDK can resolve
 // credentials from the default chain (env vars, ~/.aws/credentials,
 // IAM role, SSO, etc.). The test model is picked from BEDROCK_TEST_MODEL_ID
-// (default: anthropic.claude-3-5-haiku-20241022-v1:0, which is cheap).
+// (default: global.anthropic.claude-haiku-4-5-20251001-v1:0, which is cheap).
 //
 //	export AWS_REGION=us-east-1
 //	export AWS_ACCESS_KEY_ID=...
 //	export AWS_SECRET_ACCESS_KEY=...
 //	# optional:
-//	export BEDROCK_TEST_MODEL_ID=anthropic.claude-3-5-haiku-20241022-v1:0
+//	export BEDROCK_TEST_MODEL_ID=global.anthropic.claude-haiku-4-5-20251001-v1:0
 //	go test -tags=integration ./providers/bedrock/...
 //
 // All prompts are minimal and MaxTokens is capped at 32 so a full run
@@ -59,7 +60,7 @@ func newIntegrationProvider(t *testing.T) (*Provider, string) {
 
 	model := os.Getenv("BEDROCK_TEST_MODEL_ID")
 	if model == "" {
-		model = "anthropic.claude-3-5-haiku-20241022-v1:0"
+		model = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
 	}
 	return p, model
 }
@@ -146,7 +147,7 @@ func TestIntegration_Stream(t *testing.T) {
 // Opt-in and separate from the default model because it needs an
 // extended-thinking-capable model and burns more tokens:
 //
-//	export BEDROCK_TEST_REASONING_MODEL_ID=us.anthropic.claude-3-7-sonnet-20250219-v1:0
+//	export BEDROCK_TEST_REASONING_MODEL_ID=global.anthropic.claude-haiku-4-5-20251001-v1:0
 //	go test -tags=integration -run TestIntegration_StreamReasoning ./providers/bedrock/...
 func TestIntegration_StreamReasoning(t *testing.T) {
 	model := os.Getenv("BEDROCK_TEST_REASONING_MODEL_ID")
@@ -190,4 +191,54 @@ func TestIntegration_StreamReasoning(t *testing.T) {
 		t.Fatal("no reasoning block in the streamed response (regression of C2: reasoning_config dropped on the stream path)")
 	}
 	t.Logf("streamed reasoning (%d chars): %.80q...", len(thinking), thinking)
+}
+
+// TestIntegration_AdaptiveReasoningToolRoundTrip runs a tool call with
+// adaptive thinking on a Claude 4.6+ model, then sends the result back
+// with the assistant turn's reasoning blocks. Opt-in, like the test above:
+//
+//	export BEDROCK_TEST_ADAPTIVE_MODEL_ID=global.anthropic.claude-sonnet-5-5
+//	go test -tags=integration -run TestIntegration_AdaptiveReasoningToolRoundTrip ./providers/bedrock/...
+func TestIntegration_AdaptiveReasoningToolRoundTrip(t *testing.T) {
+	model := os.Getenv("BEDROCK_TEST_ADAPTIVE_MODEL_ID")
+	if model == "" {
+		t.Skip("BEDROCK_TEST_ADAPTIVE_MODEL_ID not set; skipping adaptive reasoning round trip")
+	}
+	p, _ := newIntegrationProvider(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	maxTokens := 4096
+	req := provider.Request{
+		Model:      model,
+		MaxTokens:  &maxTokens,
+		Reasoning:  &provider.ReasoningConfig{Enabled: true, Effort: provider.ReasoningEffortHigh},
+		ToolChoice: provider.ToolChoiceRequired,
+		Tools: []schema.ToolDef{{
+			Name:        "get_weather",
+			Description: "Current weather for a city.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}`),
+		}},
+		Messages: []schema.Message{schema.UserMessage(
+			"Which South American capital starts with L and has 4 letters? Get its weather with the tool, then answer in one sentence.")},
+	}
+	first, err := p.Generate(ctx, req)
+	if err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if len(first.Message.ToolCalls) == 0 {
+		t.Fatalf("first turn made no tool call (stop=%q)", first.StopReason)
+	}
+	req.ToolChoice = provider.ToolChoiceAuto
+	req.Messages = append(req.Messages, first.Message)
+	for _, tc := range first.Message.ToolCalls {
+		req.Messages = append(req.Messages, schema.ToolResultMessage(tc.ID, "22C and sunny"))
+	}
+	second, err := p.Generate(ctx, req)
+	if err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if second.Message.Text() == "" {
+		t.Fatalf("empty answer (stop=%q)", second.StopReason)
+	}
+	t.Logf("answer: %s", second.Message.Text())
 }

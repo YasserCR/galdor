@@ -1,0 +1,28 @@
+diff --git a/store/users.go b/store/users.go
+--- a/store/users.go
++++ b/store/users.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"database/sql"
+ 	"fmt"
++	"time"
+ )
+ 
+ // Store reads and writes users.
+@@ -29,6 +30,16 @@
+ 	return &u, nil
+ }
+ 
++// CountActive returns how many users logged in since t.
++func (s *Store) CountActive(ctx context.Context, since time.Time) (int, error) {
++	var n int
++	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE last_login >= $1`, since).Scan(&n)
++	if err != nil {
++		return 0, fmt.Errorf("count active users: %w", err)
++	}
++	return n, nil
++}
++
+ // DeleteUser removes a user.
+ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
+ 	_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id)

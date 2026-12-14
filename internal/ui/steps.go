@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -147,10 +146,10 @@ func buildStepsView(spans []store.Span, runID string) stepsPageData {
 		walk = func(id string) {
 			for _, childID := range children[id] {
 				child := byID[childID]
-				switch child.Name {
-				case observability.SpanProviderGenerate:
+				switch observability.OperationOf(child.Name, child.Attributes) {
+				case observability.OperationChat:
 					step.Provider = append(step.Provider, providerCallToView(child))
-				case observability.SpanToolExecute:
+				case observability.OperationExecuteTool:
 					step.Tools = append(step.Tools, toolCallToView(child))
 				}
 				walk(childID)
@@ -185,36 +184,25 @@ func providerCallToView(sp store.Span) providerCallView {
 		Status:       sp.StatusCode,
 		StatusOK:     sp.StatusCode == "" || sp.StatusCode == "ok",
 	}
-	if raw := stringAttr(sp.Attributes, observability.AttrGenAIPrompt); raw != "" {
-		out.Prompt = decodePrompt(raw)
-		out.HasCaptured = true
-	}
-	if raw := stringAttr(sp.Attributes, observability.AttrGenAICompletion); raw != "" {
-		t := decodeCompletion(raw)
-		out.Completion = &t
-		out.HasCaptured = true
-	}
-	// Reasoning lives in its own attribute (completion stays clean).
-	if raw := stringAttr(sp.Attributes, observability.AttrGenAIReasoning); raw != "" {
-		if r := joinReasoning(raw); r != "" {
-			if out.Completion == nil {
-				out.Completion = &renderedTurn{Role: "assistant"}
-			}
-			out.Completion.Reasoning = r
-			out.HasCaptured = true
+	c := readCaptured(sp.Attributes)
+	out.HasCaptured = c.any()
+	switch {
+	case c.promptRaw != "":
+		out.Prompt = []renderedTurn{{Role: "raw", Text: c.promptRaw}}
+	case c.prompt != nil:
+		out.Prompt = make([]renderedTurn, 0, len(c.prompt))
+		for _, m := range c.prompt {
+			out.Prompt = append(out.Prompt, renderTurn(m))
 		}
 	}
-	return out
-}
-
-// joinReasoning parses the gen_ai.reasoning JSON string array into a
-// single newline-joined block. Best-effort: malformed input yields "".
-func joinReasoning(raw string) string {
-	var parts []string
-	if err := json.Unmarshal([]byte(raw), &parts); err != nil {
-		return ""
+	switch {
+	case c.completionRaw != "":
+		out.Completion = &renderedTurn{Role: "raw", Text: c.completionRaw}
+	case c.completion != nil:
+		t := renderTurn(*c.completion)
+		out.Completion = &t
 	}
-	return strings.Join(parts, "\n")
+	return out
 }
 
 func toolCallToView(sp store.Span) toolCallView {
@@ -222,35 +210,11 @@ func toolCallToView(sp store.Span) toolCallView {
 		SpanID:     sp.SpanID,
 		Name:       stringAttr(sp.Attributes, observability.AttrGenAIToolName),
 		Duration:   formatDuration(sp.Duration()),
-		InputSize:  intAttr(sp.Attributes, observability.AttrGenAIToolInputSize),
-		OutputSize: intAttr(sp.Attributes, observability.AttrGenAIToolOutputSize),
+		InputSize:  firstInt(sp.Attributes, observability.AttrGaldorToolInputSize, legacyAttrToolInputSize),
+		OutputSize: firstInt(sp.Attributes, observability.AttrGaldorToolOutputSize, legacyAttrToolOutSize),
 		Status:     sp.StatusCode,
 		StatusOK:   sp.StatusCode == "" || sp.StatusCode == "ok",
 	}
-}
-
-// decodePrompt parses the JSON-encoded []schema.Message that lives
-// under gen_ai.prompt and returns one renderedTurn per message.
-func decodePrompt(raw string) []renderedTurn {
-	var msgs []schema.Message
-	if err := json.Unmarshal([]byte(raw), &msgs); err != nil {
-		return []renderedTurn{{Role: "raw", Text: raw}}
-	}
-	out := make([]renderedTurn, 0, len(msgs))
-	for _, m := range msgs {
-		out = append(out, renderTurn(m))
-	}
-	return out
-}
-
-// decodeCompletion parses the JSON-encoded schema.Message that
-// lives under gen_ai.completion.
-func decodeCompletion(raw string) renderedTurn {
-	var m schema.Message
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return renderedTurn{Role: "raw", Text: raw}
-	}
-	return renderTurn(m)
 }
 
 // renderTurn folds a message — including tool calls and tool
@@ -328,4 +292,24 @@ func intAttr(attrs map[string]any, key string) int {
 		return int(n)
 	}
 	return 0
+}
+
+// firstInt is the int attribute under the first of keys present.
+func firstInt(attrs map[string]any, keys ...string) int {
+	for _, k := range keys {
+		if _, ok := attrs[k]; ok {
+			return intAttr(attrs, k)
+		}
+	}
+	return 0
+}
+
+// firstString is the string attribute under the first of keys present.
+func firstString(attrs map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v := stringAttr(attrs, k); v != "" {
+			return v
+		}
+	}
+	return ""
 }

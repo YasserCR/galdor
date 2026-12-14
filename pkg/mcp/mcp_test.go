@@ -221,16 +221,34 @@ func TestClientServer_StrictRejectsBeforeInitialize(t *testing.T) {
 	srv.Strict = true
 	stop := runServer(t, srv, serverT)
 	defer stop()
-
-	c := mcp.NewClient(clientT)
-	defer c.Close()
+	// Closing the client side ends the server's read loop.
+	defer func() { _ = clientT.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// Skip Initialize on purpose; ListTools must be rejected.
-	_, err := c.ListTools(ctx)
-	if err == nil {
-		t.Fatal("expected JSON-RPC error for pre-initialize tools/list")
+	// A handshake-based request sent before initialize is rejected.
+	if err := clientT.Send(ctx, json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := clientT.Recv(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(frame), `"error"`) {
+		t.Fatalf("pre-initialize legacy tools/list = %s, want a JSON-RPC error", frame)
+	}
+
+	// A stateless-revision request needs no handshake.
+	if err = clientT.Send(ctx, json.RawMessage(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{`+
+		`"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	frame, err = clientT.Recv(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(frame), `"error"`) {
+		t.Fatalf("modern tools/list under Strict = %s, want a result", frame)
 	}
 }
 

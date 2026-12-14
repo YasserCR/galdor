@@ -58,7 +58,7 @@ func main() {
 
     maxTokens := 256
     resp, err := p.Generate(ctx, provider.Request{
-        Model:     "anthropic.claude-3-5-haiku-20241022-v1:0",
+        Model:     "global.anthropic.claude-haiku-4-5-20251001-v1:0",
         MaxTokens: &maxTokens,
         Messages: []schema.Message{
             schema.SystemMessage("Reply briefly."),
@@ -88,8 +88,19 @@ forwards unchanged.
   final `Usage`.
 - Tool calls: assistant `toolUse` blocks round-trip as
   `schema.ToolCall`; tool results fold onto a trailing `user` message
-  as `toolResult` blocks. `ToolChoiceNone` is implemented by dropping
-  the tool config entirely (Bedrock has no native "none" mode).
+  as `toolResult` blocks. Bedrock has no "none" tool choice:
+  `ToolChoiceNone` keeps the tools declared, sets no choice, and drops
+  any tool call from the response. Claude Opus and Sonnet 5.5 and later,
+  and Fable and Mythos 5.1 and later, reject a forced tool choice, so
+  on them `ToolChoiceRequired` is sent as `auto`.
+- Reasoning: on Claude 4.6 and later, `Request.Reasoning` is sent as
+  adaptive thinking with summarized output, and `Reasoning.Effort` as
+  `output_config.effort`; `Budget` is ignored. Older Claude models, and
+  model IDs that don't name a Claude model (application inference
+  profile ARNs, other vendors), get `reasoning_config` with a thinking
+  budget. Each reasoning block comes back as its own thinking part with
+  its signature, encrypted blocks as redacted thinking parts; send the
+  assistant message back unchanged on the next turn.
 - Vision: inline image bytes only (PNG, JPEG, GIF, WebP). URL-based
   images are rejected at build-request time because Bedrock requires
   inline bytes.
@@ -142,7 +153,7 @@ export AWS_REGION=us-east-1
 export AWS_ACCESS_KEY_ID=...
 export AWS_SECRET_ACCESS_KEY=...
 # optional: pin the model used for the test suite
-export BEDROCK_TEST_MODEL_ID=anthropic.claude-3-5-haiku-20241022-v1:0
+export BEDROCK_TEST_MODEL_ID=global.anthropic.claude-haiku-4-5-20251001-v1:0
 go test -tags=integration -race ./providers/bedrock/...
 ```
 
@@ -152,17 +163,12 @@ Haiku tier.
 
 ### Status
 
-The adapter compiles, passes all unit tests, and is shaped against the
-SDK and Converse API exactly as documented by AWS. **End-to-end
-compatibility tests against a live Bedrock account are still pending**
-— they will be run before this README's status line moves from
-`pending validation` to `verified`. Until then, treat the adapter as
-implementation-complete but not yet field-verified.
-
-If an end-to-end run reveals an issue (most likely candidates: a wire
-field that the SDK names slightly differently from what we map, or a
-model-specific quirk in `stopReason`), a follow-up fix lands and the
-status is updated.
+Verified end-to-end against live Amazon Bedrock: `Converse`,
+`ConverseStream` and streamed extended thinking through an inference
+profile. Adaptive thinking on Claude 4.6 and later, and the forced tool
+choice fallback, are covered by unit tests and not yet verified against
+live Bedrock; `TestIntegration_AdaptiveReasoningToolRoundTrip` checks
+them when `BEDROCK_TEST_ADAPTIVE_MODEL_ID` is set.
 
 ## Notes and gotchas
 
@@ -172,10 +178,11 @@ status is updated.
   `secret/dummy`) so the SDK is happy to sign the request and the
   test server can ignore the signature.
 - **Model IDs.** Bedrock distinguishes between *on-demand* model IDs
-  (`anthropic.claude-3-5-haiku-20241022-v1:0`) and *inference profile*
-  IDs (`us.anthropic.claude-3-5-haiku-20241022-v1:0`, with a region
-  prefix). Either form works as long as it's the same one your
-  account has access to.
+  (`anthropic.claude-haiku-4-5-20251001-v1:0`) and *inference profile*
+  IDs (`global.anthropic.claude-haiku-4-5-20251001-v1:0` or
+  `us.anthropic.claude-haiku-4-5-20251001-v1:0`, with a prefix). Recent
+  Claude models are typically served only through an inference profile,
+  so use the prefixed ID the Bedrock console lists for your account.
 - **`Response.ProviderRaw`** carries a JSON-serialized form of the
   SDK's decoded response (the raw HTTP body isn't exposed by the SDK).
   Trace consumers get a stable, machine-readable form; the exact wire

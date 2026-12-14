@@ -174,6 +174,9 @@ func TestGenerate_ToolCallsInResponse(t *testing.T) {
 	if resp.Message.ToolCalls[0].Name != "weather" || resp.Message.ToolCalls[1].Name != "time" {
 		t.Errorf("calls = %+v", resp.Message.ToolCalls)
 	}
+	if resp.StopReason != schema.StopReasonToolUse {
+		t.Errorf("StopReason = %q, want tool_use (Gemini sends STOP)", resp.StopReason)
+	}
 	// IDs must be synthesized (Gemini doesn't issue them) and include the function name.
 	if !strings.Contains(resp.Message.ToolCalls[0].ID, "weather") {
 		t.Errorf("synthetic id should embed name: %q", resp.Message.ToolCalls[0].ID)
@@ -388,6 +391,9 @@ func TestStream_ToolCallEmitted(t *testing.T) {
 	}
 	if string(resp.Message.ToolCalls[0].Arguments) != `{"city":"Quito"}` {
 		t.Errorf("Args = %s", resp.Message.ToolCalls[0].Arguments)
+	}
+	if resp.StopReason != schema.StopReasonToolUse {
+		t.Errorf("StopReason = %q, want tool_use", resp.StopReason)
 	}
 }
 

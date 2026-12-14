@@ -4,30 +4,27 @@ import (
 	"context"
 	"math"
 	"sort"
-	"strings"
 	"sync"
 
 	"github.com/YasserCR/galdor/pkg/memory"
 )
 
-// The link graph (§5.3). OKF cross-links are directed edges of an untyped
-// relationship graph. buildConcepts already resolves each concept's links
-// into the MetaOutlinks metadata; the Bundle turns that into a navigable
+// The bundle graph (§6.4). Its directed edges are links from a concept to a
+// concept, and path fields that resolve to a concept. The loader resolves
+// both into each concept's links; the Bundle turns them into a navigable
 // graph (Outlinks/Inlinks/Neighborhood) and GraphExpander turns it into a
 // retrieval-time expansion.
 
 // buildGraph derives the forward and reverse adjacency maps from the
-// concepts' resolved outlinks. It runs once per Bundle.
+// concepts' resolved links. It runs once per Bundle.
 func (b *Bundle) buildGraph() {
 	b.graphOnce.Do(func() {
-		b.outAdj = make(map[string][]string, len(b.Concepts))
+		b.outAdj = make(map[string][]string, len(b.All))
 		b.inAdj = make(map[string][]string)
-		for _, c := range b.Concepts {
-			id := c.Metadata[MetaConceptID]
-			outs := splitCSV(c.Metadata[MetaOutlinks])
-			b.outAdj[id] = outs
-			for _, o := range outs {
-				b.inAdj[o] = append(b.inAdj[o], id)
+		for _, c := range b.All {
+			b.outAdj[c.ID] = c.links
+			for _, o := range c.links {
+				b.inAdj[o] = append(b.inAdj[o], c.ID)
 			}
 		}
 	})
@@ -113,7 +110,7 @@ func (g *GraphExpander) buildChunkIndex() {
 		if g.Bundle == nil {
 			return
 		}
-		for _, ch := range ChunkConcepts(g.Bundle.Concepts) {
+		for _, ch := range ChunkConcepts(g.Bundle.Documents()) {
 			if _, ok := g.byID[ch.DocumentID]; !ok {
 				g.byID[ch.DocumentID] = ch
 			}
@@ -229,21 +226,6 @@ func (g *GraphExpander) expand(seed string, depth int) []neighborHop {
 			}
 		}
 		frontier = next
-	}
-	return out
-}
-
-// splitCSV splits a comma-joined metadata value, dropping empty fields.
-func splitCSV(s string) []string {
-	if s == "" {
-		return nil
-	}
-	parts := strings.Split(s, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
 	}
 	return out
 }

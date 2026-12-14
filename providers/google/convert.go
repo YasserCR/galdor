@@ -104,9 +104,9 @@ func buildRequest(req provider.Request) (*generateRequest, error) {
 		decls := make([]wireFuncDecl, 0, len(req.Tools))
 		for _, t := range req.Tools {
 			decls = append(decls, wireFuncDecl{
-				Name:        t.Name,
-				Description: t.Description,
-				Parameters:  t.Schema,
+				Name:                 t.Name,
+				Description:          t.Description,
+				ParametersJSONSchema: t.Schema,
 			})
 		}
 		out.Tools = []wireTool{{FunctionDeclarations: decls}}
@@ -136,10 +136,14 @@ func buildGenerationConfig(req provider.Request) *wireGenerationCfg {
 		}
 	}
 	if rc := req.Reasoning; rc != nil && rc.Enabled {
-		// Gemini is budget-based: ask for thought summaries and, when a
-		// budget is given, cap the reasoning tokens. Effort is ignored.
+		// Ask for thought summaries. Effort becomes thinkingLevel, the
+		// Gemini 3+ control; otherwise a budget caps the reasoning tokens
+		// (the Gemini 2.5 control). When both are set, Effort wins.
 		tc := &wireThinkingCfg{IncludeThoughts: true}
-		if rc.Budget > 0 {
+		switch {
+		case rc.Effort != "":
+			tc.ThinkingLevel = string(rc.Effort)
+		case rc.Budget > 0:
 			b := rc.Budget
 			tc.ThinkingBudget = &b
 		}
@@ -274,9 +278,10 @@ func responseFromWire(r *generateResponse, raw []byte) *provider.Response {
 
 	return &provider.Response{
 		Message:     msg,
-		StopReason:  stopReason,
+		StopReason:  toolAwareStop(stopReason, len(msg.ToolCalls) > 0),
 		Usage:       usageFromWire(r.UsageMetadata),
 		Model:       r.ModelVersion,
+		ID:          r.ResponseID,
 		ProviderRaw: raw,
 	}
 }
@@ -286,7 +291,18 @@ func usageFromWire(u wireUsage) schema.Usage {
 		InputTokens:     u.PromptTokenCount,
 		OutputTokens:    u.CandidatesTokenCount + u.ThoughtsTokenCount,
 		CacheReadTokens: u.CachedContentTokenCount,
+		ReasoningTokens: u.ThoughtsTokenCount,
 	}
+}
+
+// toolAwareStop reports a turn that ends in function calls as
+// StopReasonToolUse: Gemini finishes such a turn with STOP, the same
+// reason as a final answer.
+func toolAwareStop(r schema.StopReason, calledTools bool) schema.StopReason {
+	if calledTools && r == schema.StopReasonEndTurn {
+		return schema.StopReasonToolUse
+	}
+	return r
 }
 
 func normalizeFinishReason(s string) schema.StopReason {

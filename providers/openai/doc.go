@@ -1,5 +1,6 @@
 // Package openai implements the galdor Provider abstraction against
-// OpenAI's Chat Completions API (/v1/chat/completions).
+// OpenAI's Chat Completions API (/v1/chat/completions) and, with
+// Config.API set to APIResponses, its Responses API (/v1/responses).
 //
 // It speaks the raw HTTP wire format without depending on a third-party
 // SDK. Because the OpenAI Chat Completions surface is the de facto wire
@@ -15,7 +16,7 @@
 //	    return err
 //	}
 //	resp, err := p.Generate(ctx, provider.Request{
-//	    Model:    "gpt-4o-mini",
+//	    Model:    "gpt-4.1-mini",
 //	    Messages: []schema.Message{schema.UserMessage("hello")},
 //	})
 package openai

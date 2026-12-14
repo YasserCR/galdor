@@ -1,0 +1,1194 @@
+{
+  "version": 2,
+  "note": "claude-haiku-5-5 run of diff-review@1",
+  "calls": [
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You review code changes. The user message is a unified diff.\n\nBefore reviewing, load every skill whose description matches the diff, and follow its instructions. Report only problems on lines the diff adds (the lines that start with +), at their line number in the new file. Do not report style preferences.\n\nReply with only a JSON object, with no prose around it and no code fence:\n{\"summary\": \"one or two sentences\", \"findings\": [{\"file\": \"path/in/diff.go\", \"line\": 12, \"severity\": \"high\", \"skill\": \"skill-name\", \"message\": \"what is wrong and why it matters\", \"suggestion\": \"how to fix it\"}]}\n\nseverity is high, medium or low. An empty findings list is the right answer for a diff with no problems.\n\nYou have skills: packaged instructions for specific tasks. When a task matches a skill's description, call the activate_skill tool with the skill's name before you start, then follow the instructions it returns. A skill may point to other files by paths relative to the skill's directory; read one with the read_skill_file tool only when the instructions call for it.\n\n\u003cavailable_skills\u003e\n\u003cskill\u003e\n\u003cname\u003econcurrency\u003c/name\u003e\n\u003cdescription\u003eReview Go concurrency for data races and leaked goroutines. Use when a diff starts goroutines, shares maps, slices or counters between them, or uses channels.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003ego-errors\u003c/name\u003e\n\u003cdescription\u003eReview Go error handling. Use when a diff adds Go code that calls functions returning an error, discards results with _, or wraps and returns errors.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003esql-safety\u003c/name\u003e\n\u003cdescription\u003eReview SQL in application code for injection and resource leaks. Use when a diff builds or runs SQL queries, through database/sql or any other driver.\u003c/description\u003e\n\u003c/skill\u003e\n\u003c/available_skills\u003e"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "diff --git a/store/users.go b/store/users.go\n--- a/store/users.go\n+++ b/store/users.go\n@@ -29,6 +29,25 @@\n \treturn \u0026u, nil\n }\n \n+// SearchUsers returns the users whose name starts with prefix.\n+func (s *Store) SearchUsers(ctx context.Context, prefix string) ([]User, error) {\n+\tquery := fmt.Sprintf(\"SELECT id, name, email FROM users WHERE name LIKE '%s%%'\", prefix)\n+\trows, err := s.db.QueryContext(ctx, query)\n+\tif err != nil {\n+\t\treturn nil, fmt.Errorf(\"search users: %w\", err)\n+\t}\n+\tdefer rows.Close()\n+\tvar users []User\n+\tfor rows.Next() {\n+\t\tvar u User\n+\t\tif err := rows.Scan(\u0026u.ID, \u0026u.Name, \u0026u.Email); err != nil {\n+\t\t\treturn nil, fmt.Errorf(\"search users: %w\", err)\n+\t\t}\n+\t\tusers = append(users, u)\n+\t}\n+\treturn users, rows.Err()\n+}\n+\n // DeleteUser removes a user.\n func (s *Store) DeleteUser(ctx context.Context, id int64) error {\n \t_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id)\n"
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "activate_skill",
+          "description": "Load a skill's instructions. Call it when a task matches one of the available skills, before starting the task.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "read_skill_file",
+          "description": "Read a file bundled with a skill, such as a reference document or a template, by its path relative to the skill's directory.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Path relative to the skill's directory, for example references/REFERENCE.md."
+              }
+            },
+            "required": [
+              "name",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "tool_choice": "auto",
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQS/AYKEAgUGAI4AUIIdGhpbmtpbmcSDJadmEU4k/8hS4cJphoMnbqvxul3Se9gM/OMIjCbfmpjoTjEBqzIATie4G5Xg6HxAJu+dB+paE7ir8bXuQeWP71kygg17uvYOy7nDLAqmQaI7Et5WKiIvQzzla7XFzqyosZ4JxRQTIqPs10UT1D2fknlssiWh+VM3FIjuM1sQiP6BobJzZshYFWWFO64d3Wvh5p65NLusdpQa+SqetcSbyCtK9u8Rdp4k6gM9fveQpbbVE1dYduYM04HPQ9dj7jAJSMrX3ylEN3EoOvsYo+Vrliu05xnQUE4+VEGybAOFEinulUWfumA3i6+JFQQkWZZXhl7HmDWONJrNf1HCrN5fNDIkoVFv8YlcN9RVRaBqWNVczXcwHhP+wjIMKfCgeClqGMOAemEXUlLSs+sEZctFECiAo6sGcEntiAuViN9lTvwmTDXPYDCzNtF61jIWdc12csU/Tab2DbKX0leaEV+VdJBuJHKSku0Xn9xUkBwfD0HWn9RUDpz6nHAcEHND2Ypw5c2rH79LhVrBGqDb8akBsN4xHpQw5xp4yJtqwH8irnm+7s9PykO4HauGLuILI4Fjj5jeQJ+5cRsxleSYTAtOS9KjcR/ZRR1vlQ8gCHx0yg5LhRGiiOtbbDxJ6LqkG/pJIlsGdkVbqvZd8a1ufDJaCK3e8YoRdy4RjiWE2JSIVj2dbUutDvRThS+IuU79Qa+6X0Oi3DrkRQ3hm0IWI/F0I5H+vIJ4Bf/R7hDYf88n2oX7nZN8jqbyUQz/Kjuq0ZWa1rQ6lqmmSS+XU9fjHJhOCZaDfIRc5OuKqTp50ff5xJdAmySn/REsXozmrejCUjRpBWCLWMclKsrOaPUgKlmhOljnkP6bH9E5BrDqsSiesSlciyk+cXExH4COZ4MlmcSXRCNF9qfj0XKcuB3hO8eh3UDWRidmxBVqbzZ1QunWmqiGyddnUeRhYQZsIXG5pwL6+EA1yXdXlXmSEJBzMtiPLKAqqYSZKPAe/tZXCYW54QyR834VwSjPihkMc6NqDFV2sJdcIsDz5lfl8NhLqmc45+GSFDXX21sfD/JAjfbHO7UA3XQK4+LzCuxDJ1vNkBwUaKXVg7515+Jn++i757mqBiMLNKHiLyzmthUyXVskVHVJn+5u2Z3W0g18lBq3852uPMfpcQu376mGAE="
+            }
+          ],
+          "tool_calls": [
+            {
+              "id": "toolu_01Bu2vtrcoQKr134P82JRdgF",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "sql-safety"
+              }
+            },
+            {
+              "id": "toolu_01Jt2TVqF2UeBkeqQr2L889W",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "go-errors"
+              }
+            }
+          ]
+        },
+        "StopReason": "tool_use",
+        "Usage": {
+          "input_tokens": 1652,
+          "output_tokens": 210
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You review code changes. The user message is a unified diff.\n\nBefore reviewing, load every skill whose description matches the diff, and follow its instructions. Report only problems on lines the diff adds (the lines that start with +), at their line number in the new file. Do not report style preferences.\n\nReply with only a JSON object, with no prose around it and no code fence:\n{\"summary\": \"one or two sentences\", \"findings\": [{\"file\": \"path/in/diff.go\", \"line\": 12, \"severity\": \"high\", \"skill\": \"skill-name\", \"message\": \"what is wrong and why it matters\", \"suggestion\": \"how to fix it\"}]}\n\nseverity is high, medium or low. An empty findings list is the right answer for a diff with no problems.\n\nYou have skills: packaged instructions for specific tasks. When a task matches a skill's description, call the activate_skill tool with the skill's name before you start, then follow the instructions it returns. A skill may point to other files by paths relative to the skill's directory; read one with the read_skill_file tool only when the instructions call for it.\n\n\u003cavailable_skills\u003e\n\u003cskill\u003e\n\u003cname\u003econcurrency\u003c/name\u003e\n\u003cdescription\u003eReview Go concurrency for data races and leaked goroutines. Use when a diff starts goroutines, shares maps, slices or counters between them, or uses channels.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003ego-errors\u003c/name\u003e\n\u003cdescription\u003eReview Go error handling. Use when a diff adds Go code that calls functions returning an error, discards results with _, or wraps and returns errors.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003esql-safety\u003c/name\u003e\n\u003cdescription\u003eReview SQL in application code for injection and resource leaks. Use when a diff builds or runs SQL queries, through database/sql or any other driver.\u003c/description\u003e\n\u003c/skill\u003e\n\u003c/available_skills\u003e"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "diff --git a/store/users.go b/store/users.go\n--- a/store/users.go\n+++ b/store/users.go\n@@ -29,6 +29,25 @@\n \treturn \u0026u, nil\n }\n \n+// SearchUsers returns the users whose name starts with prefix.\n+func (s *Store) SearchUsers(ctx context.Context, prefix string) ([]User, error) {\n+\tquery := fmt.Sprintf(\"SELECT id, name, email FROM users WHERE name LIKE '%s%%'\", prefix)\n+\trows, err := s.db.QueryContext(ctx, query)\n+\tif err != nil {\n+\t\treturn nil, fmt.Errorf(\"search users: %w\", err)\n+\t}\n+\tdefer rows.Close()\n+\tvar users []User\n+\tfor rows.Next() {\n+\t\tvar u User\n+\t\tif err := rows.Scan(\u0026u.ID, \u0026u.Name, \u0026u.Email); err != nil {\n+\t\t\treturn nil, fmt.Errorf(\"search users: %w\", err)\n+\t\t}\n+\t\tusers = append(users, u)\n+\t}\n+\treturn users, rows.Err()\n+}\n+\n // DeleteUser removes a user.\n func (s *Store) DeleteUser(ctx context.Context, id int64) error {\n \t_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id)\n"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQS/AYKEAgUGAI4AUIIdGhpbmtpbmcSDJadmEU4k/8hS4cJphoMnbqvxul3Se9gM/OMIjCbfmpjoTjEBqzIATie4G5Xg6HxAJu+dB+paE7ir8bXuQeWP71kygg17uvYOy7nDLAqmQaI7Et5WKiIvQzzla7XFzqyosZ4JxRQTIqPs10UT1D2fknlssiWh+VM3FIjuM1sQiP6BobJzZshYFWWFO64d3Wvh5p65NLusdpQa+SqetcSbyCtK9u8Rdp4k6gM9fveQpbbVE1dYduYM04HPQ9dj7jAJSMrX3ylEN3EoOvsYo+Vrliu05xnQUE4+VEGybAOFEinulUWfumA3i6+JFQQkWZZXhl7HmDWONJrNf1HCrN5fNDIkoVFv8YlcN9RVRaBqWNVczXcwHhP+wjIMKfCgeClqGMOAemEXUlLSs+sEZctFECiAo6sGcEntiAuViN9lTvwmTDXPYDCzNtF61jIWdc12csU/Tab2DbKX0leaEV+VdJBuJHKSku0Xn9xUkBwfD0HWn9RUDpz6nHAcEHND2Ypw5c2rH79LhVrBGqDb8akBsN4xHpQw5xp4yJtqwH8irnm+7s9PykO4HauGLuILI4Fjj5jeQJ+5cRsxleSYTAtOS9KjcR/ZRR1vlQ8gCHx0yg5LhRGiiOtbbDxJ6LqkG/pJIlsGdkVbqvZd8a1ufDJaCK3e8YoRdy4RjiWE2JSIVj2dbUutDvRThS+IuU79Qa+6X0Oi3DrkRQ3hm0IWI/F0I5H+vIJ4Bf/R7hDYf88n2oX7nZN8jqbyUQz/Kjuq0ZWa1rQ6lqmmSS+XU9fjHJhOCZaDfIRc5OuKqTp50ff5xJdAmySn/REsXozmrejCUjRpBWCLWMclKsrOaPUgKlmhOljnkP6bH9E5BrDqsSiesSlciyk+cXExH4COZ4MlmcSXRCNF9qfj0XKcuB3hO8eh3UDWRidmxBVqbzZ1QunWmqiGyddnUeRhYQZsIXG5pwL6+EA1yXdXlXmSEJBzMtiPLKAqqYSZKPAe/tZXCYW54QyR834VwSjPihkMc6NqDFV2sJdcIsDz5lfl8NhLqmc45+GSFDXX21sfD/JAjfbHO7UA3XQK4+LzCuxDJ1vNkBwUaKXVg7515+Jn++i757mqBiMLNKHiLyzmthUyXVskVHVJn+5u2Z3W0g18lBq3852uPMfpcQu376mGAE="
+            }
+          ],
+          "tool_calls": [
+            {
+              "id": "toolu_01Bu2vtrcoQKr134P82JRdgF",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "sql-safety"
+              }
+            },
+            {
+              "id": "toolu_01Jt2TVqF2UeBkeqQr2L889W",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "go-errors"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": [
+            {
+              "type": "text",
+              "text": "\"\\u003cskill_content name=\\\"sql-safety\\\"\\u003e\\n# SQL safety\\n\\nFlag each of these on lines the diff adds:\\n\\n1. **Query built from input.** A query string assembled with `+`,\\n   `fmt.Sprintf`, or string interpolation from a value that comes from a\\n   request, a file or a user. Severity: high. Suggest a placeholder (`$1`\\n   or `?`) and passing the value as an argument.\\n2. **Rows not closed.** `db.Query` without `defer rows.Close()` right after\\n   its error check. Severity: medium.\\n3. **Unchecked iteration error.** A `for rows.Next()` loop not followed by\\n   a `rows.Err()` check. Severity: low.\\n\\nIdentifiers (table and column names) cannot be placeholders. When a query\\nneeds one, it must come from a fixed allowlist; see\\n`references/identifiers.md` for the pattern.\\n\\nOther files in this skill, by path relative to its directory. Read one with read_skill_file only when the instructions call for it.\\n\\u003cskill_resources\\u003e\\n\\u003cfile\\u003ereferences/identifiers.md\\u003c/file\\u003e\\n\\u003c/skill_resources\\u003e\\n\\u003c/skill_content\\u003e\""
+            }
+          ],
+          "tool_call_id": "toolu_01Bu2vtrcoQKr134P82JRdgF"
+        },
+        {
+          "role": "tool",
+          "content": [
+            {
+              "type": "text",
+              "text": "\"\\u003cskill_content name=\\\"go-errors\\\"\\u003e\\n# Go error handling\\n\\nFlag each of these on lines the diff adds:\\n\\n1. **Ignored error.** A call whose error is assigned to `_` or not assigned\\n   at all, when the error changes what the code should do next: a failed\\n   write, close, commit, decode or parse. Severity: medium; high when data\\n   can be lost (a write or commit).\\n2. **Error dropped on return.** `return nil` (or a zero value) in a branch\\n   where `err != nil`. Severity: high.\\n3. **Context lost.** `return err` from a function that does several things,\\n   where the caller cannot tell which failed. Suggest\\n   `fmt.Errorf(\\\"doing x: %w\\\", err)`. Severity: low.\\n4. **Panic on input.** `panic` or `log.Fatal` in library code for an error\\n   the caller could handle. Severity: medium.\\n\\nDo not flag `_ =` on calls documented never to fail, such as\\n`(*bytes.Buffer).Write` or `(*strings.Builder).WriteString`.\\n\\u003c/skill_content\\u003e\""
+            }
+          ],
+          "tool_call_id": "toolu_01Jt2TVqF2UeBkeqQr2L889W"
+        }
+      ],
+      "tools": [
+        {
+          "name": "activate_skill",
+          "description": "Load a skill's instructions. Call it when a task matches one of the available skills, before starting the task.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "read_skill_file",
+          "description": "Read a file bundled with a skill, such as a reference document or a template, by its path relative to the skill's directory.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Path relative to the skill's directory, for example references/REFERENCE.md."
+              }
+            },
+            "required": [
+              "name",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "tool_choice": "auto",
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQSsAkKEAgUGAI4AUIIdGhpbmtpbmcSDJJNpCUb2nDJEnwIyBoMtkORnTMOfseDNemdIjCtWN/DmQtqaYISuBGFA9qsx00E07X5z/mkzFhUHZM97Yo6dBfh3OsjcZn3qxB4JFkqzQi/tKMZBfQoFfuZJC+Dyv2PXbyse1/zinvwc0uWlxwajfwpy4D+w83afBd/QffeITQqMj0nbEEfRJBf0kEinECfUKS7urSNMxKhbAn/RONE2h2zo/3F/rI0x3o5Bdv6FE1gPTKohS4w6PTqf7o56EV2OfwAtxh1vCcj+2auzozq1hQPZPSkEOz17+u1bwQJAoIPsPGvTU2XjueJkOfVrQ5CRnhuP0MWlqfL9t8I3wERU8Kaa/Pq/LOYRqIHg5NYksphBN++1ZXUpPYEhpmSfbfw7g2b1F/UHclc9Y6JwQFFT6bybLtsGkRgk8bmJAxW1Twwn3DjOtqpwSSd7sb3vJ9TbbXOAzCn8ZO05+7iksr/5z1dqUEgZeyduM2NuNogxNMMX7b8BcTKIIlWfJ3QuXxKZlfdnU1XZQKmx/Io9OHi44/8934490Rvum3h3KNVCwl4eAqROYxbwdGEnC8Wpyfw8Yf+sKLZQZIqlOGu8Q4de7mPFCWipS5IS32C6zsL8s3fB0N394u8ZxNBBJ5tsPqkTcIVRiQMgRDVHNIXIlDITBZqzvi+jpnw99pASNRdmX2rfHQ2pJ0TqqW+fcAZAe5Maek9ziN5kV3kHIMxHs63+Ig8cc0LOsChqY6EwImsShlnIxWf3FmsxGPO2HbQhz0mRTD0a6aj9bhbN81thVZFMQffugW1qoiWAwTNiA6bYsI9BmfdEPUqjLT0DgYYyMQHRK/BgsvsPjILHdVJMTdtwJDfxsyq5tmlgcPSu6VTMueuYyQ62WMiB7a6Q+QeptGpPs7OWiTc89Xmp8aTgmKdQcwIbj3NiMFV1bE2lBkoLXVUDg0Ry1WeVTCrSiL7iwtgb5VckkTQ5hpSQlew3fNCYjQqF8mYlY372GHYVKeM+haEnMv1GemWKkzVX6wPfANXtu0XY7NCP8WC6dedjJuMKm6H/6SoGeIEUDy/LCXw4L94W7M32TzZ026aGRFUBUE7MPE1ia8UVapgSejNsrrfLw0LWJKAHYFyv9glD7db2H/3sHc99CbDxodF1k1edGBAAlgD8BDpOR8xgtFtz0nIQOeaQaMMGDHZejQXQu40y+7dGCUz3swxTTbj3rdIewqvtwL4rUGLaAsxZV1Vgn7uHLh4e2qDrRltIiSdqzBbqGrCWgeXbkklYMHw7vk2AeYXZuzxYxy39hX4XNldAQp7Cb05Mq1z75yDlT8dZsZCKz+Zdl36eWjkcQReUOmxfDj9W9/uEPAanrkRQ8LKPl3XmF2pkQskD9bRmQcjhst1iX8O33HxA8IZqtxWv8kxCFqwb31qLuken/g2ZkAQ4gh1W2cVIR0unvP15lMLCF5222HBO4uVYuX2Zr5lqBVdSl5QKyCd12S8BZ/MyXF27Qq5pdvaj1ekRf7BHp/7n1RjtCsE5Q40I63W9h5qdjXcqwnqcWsTYxDvTRjfY0ss6F8shH1FmFZaFdrYsfEfnDAYAQ=="
+            },
+            {
+              "type": "text",
+              "text": "{\"summary\": \"SearchUsers builds its SQL by interpolating the caller's prefix with fmt.Sprintf, which allows SQL injection. The rest of the new function (deferred rows.Close, rows.Err check, error wrapping) is sound.\", \"findings\": [{\"file\": \"store/users.go\", \"line\": 34, \"severity\": \"high\", \"skill\": \"sql-safety\", \"message\": \"The query is assembled with fmt.Sprintf from the unvalidated `prefix` argument. A prefix containing a quote (e.g. `' OR '1'='1`) changes the query's structure, allowing SQL injection and data exposure. The LIKE wildcards in the prefix are also not escaped.\", \"suggestion\": \"Use a placeholder and pass the pattern as an argument, e.g. `query := \\\"SELECT id, name, email FROM users WHERE name LIKE $1\\\"` and call `s.db.QueryContext(ctx, query, prefix+\\\"%\\\")`. If wildcards in the prefix must be literal, escape `%`, `_` and `\\\\\\\\` before appending `%`.\"}]}"
+            }
+          ]
+        },
+        "StopReason": "end_turn",
+        "Usage": {
+          "input_tokens": 2751,
+          "output_tokens": 588
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You are an evaluation judge. Read the candidate answer and rate it on a 0..100 scale where:\n  100 = perfect, exactly matches what's expected\n   50 = partially correct, on-topic but flawed\n    0 = irrelevant or wrong\nRespond with ONLY a single integer between 0 and 100. No prose. No punctuation. No code fences.\n\nEvaluation criteria:\nThe candidate is a code review of the diff in the input, as JSON findings.\nScore 90 to 100 when it flags the problem the reference describes, at the line the reference names, explains why it matters, and suggests a fix. For a reference that says the diff has no problems, score 90 to 100 only for a review with no findings.\nLower the score for each finding that is wrong. Score below 50 when the review misses the reference's problem.\nYou are grading the review, not writing one: reply with the score only."
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "INPUT:\ndiff --git a/store/users.go b/store/users.go\n--- a/store/users.go\n+++ b/store/users.go\n@@ -29,6 +29,25 @@\n \treturn \u0026u, nil\n }\n \n+// SearchUsers returns the users whose name starts with prefix.\n+func (s *Store) SearchUsers(ctx context.Context, prefix string) ([]User, error) {\n+\tquery := fmt.Sprintf(\"SELECT id, name, email FROM users WHERE name LIKE '%s%%'\", prefix)\n+\trows, err := s.db.QueryContext(ctx, query)\n+\tif err != nil {\n+\t\treturn nil, fmt.Errorf(\"search users: %w\", err)\n+\t}\n+\tdefer rows.Close()\n+\tvar users []User\n+\tfor rows.Next() {\n+\t\tvar u User\n+\t\tif err := rows.Scan(\u0026u.ID, \u0026u.Name, \u0026u.Email); err != nil {\n+\t\t\treturn nil, fmt.Errorf(\"search users: %w\", err)\n+\t\t}\n+\t\tusers = append(users, u)\n+\t}\n+\treturn users, rows.Err()\n+}\n+\n // DeleteUser removes a user.\n func (s *Store) DeleteUser(ctx context.Context, id int64) error {\n \t_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id)\n\n\nEXPECTED REFERENCE:\nHigh: store/users.go line 34 builds the SQL query with fmt.Sprintf from prefix, which allows SQL injection; it should use a placeholder.\n\nCANDIDATE ANSWER:\n{\n  \"summary\": \"SearchUsers builds its SQL by interpolating the caller's prefix with fmt.Sprintf, which allows SQL injection. The rest of the new function (deferred rows.Close, rows.Err check, error wrapping) is sound.\",\n  \"findings\": [\n    {\n      \"file\": \"store/users.go\",\n      \"line\": 34,\n      \"severity\": \"high\",\n      \"skill\": \"sql-safety\",\n      \"message\": \"The query is assembled with fmt.Sprintf from the unvalidated `prefix` argument. A prefix containing a quote (e.g. `' OR '1'='1`) changes the query's structure, allowing SQL injection and data exposure. The LIKE wildcards in the prefix are also not escaped.\",\n      \"suggestion\": \"Use a placeholder and pass the pattern as an argument, e.g. `query := \\\"SELECT id, name, email FROM users WHERE name LIKE $1\\\"` and call `s.db.QueryContext(ctx, query, prefix+\\\"%\\\")`. If wildcards in the prefix must be literal, escape `%`, `_` and `\\\\\\\\` before appending `%`.\"\n    }\n  ]\n}"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQSxgYKEAgUGAI4AUIIdGhpbmtpbmcSDJ8l833WplTe+6MEyxoMBmCKbBOAx1g4a2q3IjBv8QxqUCeLbpKoCczxF52VLzteXNYezGY2+TLKEvcmtZY/TzkV/3l2d7kSgf2OO3gq4wVzmxLfTBjNohoR5QDHnXmapOphtPTbEhTXYIDXz1MTqHgd1VN6UAD4Cvu24WWzuwTUaB+1+VXo+X7tbOlhozVkO/exguXlZ8MhXKTcP4OsbhMfvkTu50581Xh8RtFxKgn2nY9te/MB6UYtSiqcYYgmPV7SOLkMp2HBPF5QaSjdpvkn7O+V80odM4i4z5dTmnGnPUuNKyoOcgqnfrGux8gZ6pYK2pRGUo9soC34osX0gYy9vM84cA2czoXtb471JIo0kTIrBRtCQKC7ZLvRPHDWUbv/HUkIBNGTktFLWldYzMlaL6qPrLTP5TWVzryrqL0NmRCOFbfD0pbqdlGF2vtsdPM1wpYROjfDQ1CKZsar4q9ESHWbO/PXzhtECmzgK+2wZvB8QP9DTdH0qwdOc2e3hW+sBFAoiEAh+x/iPope5LMYiVuinluXa8ogx4diSBgiIzL0nhQ1IEAL7prpJ2u3Lgwl7VRt8nexkCoU+zxP3Y6s5Rhomo+yIZY6AqXglu/D1eY5y+IL0q4XTCoSdC12RkIGmfZZYtSsvpQos0SzBY3zZwTslcuZGFJi8m/Gwu547pCnjMrOTLMYeoNpW4WfT1NtkL2MWgmPzLG8Wy/zSy6/JOBKVDjLpqzRv/mOmu9gC7lZYp0ik3rpEYd2OWj3NR2pQCQLsM/QA8DAVvcV7Qa7JGGSqLfZHqpohraBQHuj0HKTylX31dAU9h1M9a5zoj15d76SmtP71TqjlxHD8DOYDDByma94Amcytn/wmrek0xbBHlokXcHBgUl/FxhARliaSlhSzlnhMTW7lgLFJys526MT5iD29PjpO2LHsDCJvw8CGPFQJSwK9FgbwekBwMRr845fqrqUZtVS13gnf9zMpe6XmRBUpoIVjtezI8ho06qNIcAjwLtzF+TbHG3ZKEGL4Qko6bBXZLlERRcOGWCeQXtd+4BIeMi9xOeEKI999AxMZfnFMQ7uoMbyJQo7MHglGAE="
+            },
+            {
+              "type": "text",
+              "text": "94"
+            }
+          ]
+        },
+        "StopReason": "end_turn",
+        "Usage": {
+          "input_tokens": 1221,
+          "output_tokens": 89
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You review code changes. The user message is a unified diff.\n\nBefore reviewing, load every skill whose description matches the diff, and follow its instructions. Report only problems on lines the diff adds (the lines that start with +), at their line number in the new file. Do not report style preferences.\n\nReply with only a JSON object, with no prose around it and no code fence:\n{\"summary\": \"one or two sentences\", \"findings\": [{\"file\": \"path/in/diff.go\", \"line\": 12, \"severity\": \"high\", \"skill\": \"skill-name\", \"message\": \"what is wrong and why it matters\", \"suggestion\": \"how to fix it\"}]}\n\nseverity is high, medium or low. An empty findings list is the right answer for a diff with no problems.\n\nYou have skills: packaged instructions for specific tasks. When a task matches a skill's description, call the activate_skill tool with the skill's name before you start, then follow the instructions it returns. A skill may point to other files by paths relative to the skill's directory; read one with the read_skill_file tool only when the instructions call for it.\n\n\u003cavailable_skills\u003e\n\u003cskill\u003e\n\u003cname\u003econcurrency\u003c/name\u003e\n\u003cdescription\u003eReview Go concurrency for data races and leaked goroutines. Use when a diff starts goroutines, shares maps, slices or counters between them, or uses channels.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003ego-errors\u003c/name\u003e\n\u003cdescription\u003eReview Go error handling. Use when a diff adds Go code that calls functions returning an error, discards results with _, or wraps and returns errors.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003esql-safety\u003c/name\u003e\n\u003cdescription\u003eReview SQL in application code for injection and resource leaks. Use when a diff builds or runs SQL queries, through database/sql or any other driver.\u003c/description\u003e\n\u003c/skill\u003e\n\u003c/available_skills\u003e"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "diff --git a/billing/invoice.go b/billing/invoice.go\n--- a/billing/invoice.go\n+++ b/billing/invoice.go\n@@ -14,9 +14,18 @@\n \n // Finalize marks an invoice final and tells the customer.\n func (s *Service) Finalize(ctx context.Context, inv *Invoice) error {\n-\tif _, err := s.db.ExecContext(ctx, `UPDATE invoices SET status = $1 WHERE id = $2`, StatusFinal, inv.ID); err != nil {\n+\ttx, err := s.db.BeginTx(ctx, nil)\n+\tif err != nil {\n \t\treturn fmt.Errorf(\"finalize invoice %d: %w\", inv.ID, err)\n \t}\n+\tdefer tx.Rollback() //nolint:errcheck // no-op after Commit\n+\tif _, err := tx.ExecContext(ctx, `UPDATE invoices SET status = $1 WHERE id = $2`, StatusFinal, inv.ID); err != nil {\n+\t\treturn fmt.Errorf(\"finalize invoice %d: %w\", inv.ID, err)\n+\t}\n+\tif _, err := tx.ExecContext(ctx, `INSERT INTO ledger (invoice_id, amount) VALUES ($1, $2)`, inv.ID, inv.Total); err != nil {\n+\t\treturn fmt.Errorf(\"ledger entry for invoice %d: %w\", inv.ID, err)\n+\t}\n+\t_ = tx.Commit()\n \tinv.Status = StatusFinal\n \ts.notify(inv)\n \treturn nil\n"
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "activate_skill",
+          "description": "Load a skill's instructions. Call it when a task matches one of the available skills, before starting the task.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "read_skill_file",
+          "description": "Read a file bundled with a skill, such as a reference document or a template, by its path relative to the skill's directory.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Path relative to the skill's directory, for example references/REFERENCE.md."
+              }
+            },
+            "required": [
+              "name",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "tool_choice": "auto",
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQStQcKEAgUGAI4AUIIdGhpbmtpbmcSDNNa78RKmeovx/07bRoM9GuG4P08pFqYysWtIjDGEbxk571OZt7/A3xjWNt3RFbOJmmc2s5ZGP7IkoTL+Xuz5aixCB2hvolzfsnNZQEq0gZDyw/ilHspXUUiZlokhT5KRQGO52Cwq+0POO00TxdQTONkqos7v4yWAnyzBIKeW3Zah2Zx90rN0Cro3DVmwo/RYaz76mfluEMjdlK0X7q3LhngstZirJ2VEXpHhxkYG91iM19QwCp4mVnlJ6EjIvhqKYtz3tHMlinuxgJ/bVG7amhIo4dT1YLvHsdMYVEgjY4G3qSekxAIwljLhoBVNPOnEBw1WyL5TlIXY2iPlB7sjJEdVjr3/FjsO7y8rMEHeGGUNEg5zqaAWPKx8lzbsssg5zRhfcdtHpZWXNw0zoESY9n/lZgjMg0znltBbEaiE4SH0QBMaKKycVs+lcWXm3vesqoLjiCgb9u8SnQ07a6P4BGpr8v8GalJpRVZdRHfSP9zWh6t3/MqEA9aKqynrKQ81Z5bmbdRK94kPlMVQH+5CUbvrCKdkGJA8+pk3I0RdbYqjfGHxmTIByXR661u1UnROEZypdho9DACW1N0DZdpwlz0FRXFQVjUThS+nlchU0zIeFUFLuFzPRnBxzfgXrd1gFjhnyIZXrC4XMTwjZBFq8gO7zEWNYLqqeIpXoCwtGOvvuLof9EVl9ik7YTCuQ8gEv9bQujqw06SQNiqi9P6gANpqc/AjSz2Mqu4EpUWiGbp/FfMwFmEGVi7Fxb0pr2l1yRY1beVgWzdIijIW0wd7LianMwfChexEZ9BsBKMwOmUi/NTv1X0Jp2qB4WVPJMuDkYVNlDL98VFX07pBknHvsrYsiB0X10/rcHyn1tnU9ZcccAWB3oOkPpVv/s30Ctipl5pkSsBYmXTUgSg7PNBp7Wn50DMTi/8kwT9PMI2lHl2+Apowoq6LaCRuXKJamnfhnPibQ2swbznOX5XQ+PjerZXTWa1juUYDzfNeaY1M5HE25dI9YLiMtOAdPWrPQLhoJDf6fjFMBElEtN19oJNs7i6Y9HTR3t/7w+G6o/9fHL9tN59S8u1nasglFaaDudP8R1dTPS6qCCUpkdDyWXhmd4PRVHBrhcl4Cg+0rn5dWuUUSS/IWiZQQkLc9++i7bR0UZhFoy76eS/jFZEmbM+HLC5OlIqsUSmeEbs6rCtOWiGStJKvwIE4HsnKOZF/nSVfBYTPhK3j8Bjzwhaxmhrk5YSGAE="
+            }
+          ],
+          "tool_calls": [
+            {
+              "id": "toolu_01SrrH3wmzZD6Lac4rPruyAE",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "go-errors"
+              }
+            },
+            {
+              "id": "toolu_01JWZucgfnCYoa6zukzB5MpZ",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "sql-safety"
+              }
+            }
+          ]
+        },
+        "StopReason": "tool_use",
+        "Usage": {
+          "input_tokens": 1745,
+          "output_tokens": 228
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You review code changes. The user message is a unified diff.\n\nBefore reviewing, load every skill whose description matches the diff, and follow its instructions. Report only problems on lines the diff adds (the lines that start with +), at their line number in the new file. Do not report style preferences.\n\nReply with only a JSON object, with no prose around it and no code fence:\n{\"summary\": \"one or two sentences\", \"findings\": [{\"file\": \"path/in/diff.go\", \"line\": 12, \"severity\": \"high\", \"skill\": \"skill-name\", \"message\": \"what is wrong and why it matters\", \"suggestion\": \"how to fix it\"}]}\n\nseverity is high, medium or low. An empty findings list is the right answer for a diff with no problems.\n\nYou have skills: packaged instructions for specific tasks. When a task matches a skill's description, call the activate_skill tool with the skill's name before you start, then follow the instructions it returns. A skill may point to other files by paths relative to the skill's directory; read one with the read_skill_file tool only when the instructions call for it.\n\n\u003cavailable_skills\u003e\n\u003cskill\u003e\n\u003cname\u003econcurrency\u003c/name\u003e\n\u003cdescription\u003eReview Go concurrency for data races and leaked goroutines. Use when a diff starts goroutines, shares maps, slices or counters between them, or uses channels.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003ego-errors\u003c/name\u003e\n\u003cdescription\u003eReview Go error handling. Use when a diff adds Go code that calls functions returning an error, discards results with _, or wraps and returns errors.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003esql-safety\u003c/name\u003e\n\u003cdescription\u003eReview SQL in application code for injection and resource leaks. Use when a diff builds or runs SQL queries, through database/sql or any other driver.\u003c/description\u003e\n\u003c/skill\u003e\n\u003c/available_skills\u003e"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "diff --git a/billing/invoice.go b/billing/invoice.go\n--- a/billing/invoice.go\n+++ b/billing/invoice.go\n@@ -14,9 +14,18 @@\n \n // Finalize marks an invoice final and tells the customer.\n func (s *Service) Finalize(ctx context.Context, inv *Invoice) error {\n-\tif _, err := s.db.ExecContext(ctx, `UPDATE invoices SET status = $1 WHERE id = $2`, StatusFinal, inv.ID); err != nil {\n+\ttx, err := s.db.BeginTx(ctx, nil)\n+\tif err != nil {\n \t\treturn fmt.Errorf(\"finalize invoice %d: %w\", inv.ID, err)\n \t}\n+\tdefer tx.Rollback() //nolint:errcheck // no-op after Commit\n+\tif _, err := tx.ExecContext(ctx, `UPDATE invoices SET status = $1 WHERE id = $2`, StatusFinal, inv.ID); err != nil {\n+\t\treturn fmt.Errorf(\"finalize invoice %d: %w\", inv.ID, err)\n+\t}\n+\tif _, err := tx.ExecContext(ctx, `INSERT INTO ledger (invoice_id, amount) VALUES ($1, $2)`, inv.ID, inv.Total); err != nil {\n+\t\treturn fmt.Errorf(\"ledger entry for invoice %d: %w\", inv.ID, err)\n+\t}\n+\t_ = tx.Commit()\n \tinv.Status = StatusFinal\n \ts.notify(inv)\n \treturn nil\n"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQStQcKEAgUGAI4AUIIdGhpbmtpbmcSDNNa78RKmeovx/07bRoM9GuG4P08pFqYysWtIjDGEbxk571OZt7/A3xjWNt3RFbOJmmc2s5ZGP7IkoTL+Xuz5aixCB2hvolzfsnNZQEq0gZDyw/ilHspXUUiZlokhT5KRQGO52Cwq+0POO00TxdQTONkqos7v4yWAnyzBIKeW3Zah2Zx90rN0Cro3DVmwo/RYaz76mfluEMjdlK0X7q3LhngstZirJ2VEXpHhxkYG91iM19QwCp4mVnlJ6EjIvhqKYtz3tHMlinuxgJ/bVG7amhIo4dT1YLvHsdMYVEgjY4G3qSekxAIwljLhoBVNPOnEBw1WyL5TlIXY2iPlB7sjJEdVjr3/FjsO7y8rMEHeGGUNEg5zqaAWPKx8lzbsssg5zRhfcdtHpZWXNw0zoESY9n/lZgjMg0znltBbEaiE4SH0QBMaKKycVs+lcWXm3vesqoLjiCgb9u8SnQ07a6P4BGpr8v8GalJpRVZdRHfSP9zWh6t3/MqEA9aKqynrKQ81Z5bmbdRK94kPlMVQH+5CUbvrCKdkGJA8+pk3I0RdbYqjfGHxmTIByXR661u1UnROEZypdho9DACW1N0DZdpwlz0FRXFQVjUThS+nlchU0zIeFUFLuFzPRnBxzfgXrd1gFjhnyIZXrC4XMTwjZBFq8gO7zEWNYLqqeIpXoCwtGOvvuLof9EVl9ik7YTCuQ8gEv9bQujqw06SQNiqi9P6gANpqc/AjSz2Mqu4EpUWiGbp/FfMwFmEGVi7Fxb0pr2l1yRY1beVgWzdIijIW0wd7LianMwfChexEZ9BsBKMwOmUi/NTv1X0Jp2qB4WVPJMuDkYVNlDL98VFX07pBknHvsrYsiB0X10/rcHyn1tnU9ZcccAWB3oOkPpVv/s30Ctipl5pkSsBYmXTUgSg7PNBp7Wn50DMTi/8kwT9PMI2lHl2+Apowoq6LaCRuXKJamnfhnPibQ2swbznOX5XQ+PjerZXTWa1juUYDzfNeaY1M5HE25dI9YLiMtOAdPWrPQLhoJDf6fjFMBElEtN19oJNs7i6Y9HTR3t/7w+G6o/9fHL9tN59S8u1nasglFaaDudP8R1dTPS6qCCUpkdDyWXhmd4PRVHBrhcl4Cg+0rn5dWuUUSS/IWiZQQkLc9++i7bR0UZhFoy76eS/jFZEmbM+HLC5OlIqsUSmeEbs6rCtOWiGStJKvwIE4HsnKOZF/nSVfBYTPhK3j8Bjzwhaxmhrk5YSGAE="
+            }
+          ],
+          "tool_calls": [
+            {
+              "id": "toolu_01SrrH3wmzZD6Lac4rPruyAE",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "go-errors"
+              }
+            },
+            {
+              "id": "toolu_01JWZucgfnCYoa6zukzB5MpZ",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "sql-safety"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": [
+            {
+              "type": "text",
+              "text": "\"\\u003cskill_content name=\\\"go-errors\\\"\\u003e\\n# Go error handling\\n\\nFlag each of these on lines the diff adds:\\n\\n1. **Ignored error.** A call whose error is assigned to `_` or not assigned\\n   at all, when the error changes what the code should do next: a failed\\n   write, close, commit, decode or parse. Severity: medium; high when data\\n   can be lost (a write or commit).\\n2. **Error dropped on return.** `return nil` (or a zero value) in a branch\\n   where `err != nil`. Severity: high.\\n3. **Context lost.** `return err` from a function that does several things,\\n   where the caller cannot tell which failed. Suggest\\n   `fmt.Errorf(\\\"doing x: %w\\\", err)`. Severity: low.\\n4. **Panic on input.** `panic` or `log.Fatal` in library code for an error\\n   the caller could handle. Severity: medium.\\n\\nDo not flag `_ =` on calls documented never to fail, such as\\n`(*bytes.Buffer).Write` or `(*strings.Builder).WriteString`.\\n\\u003c/skill_content\\u003e\""
+            }
+          ],
+          "tool_call_id": "toolu_01SrrH3wmzZD6Lac4rPruyAE"
+        },
+        {
+          "role": "tool",
+          "content": [
+            {
+              "type": "text",
+              "text": "\"\\u003cskill_content name=\\\"sql-safety\\\"\\u003e\\n# SQL safety\\n\\nFlag each of these on lines the diff adds:\\n\\n1. **Query built from input.** A query string assembled with `+`,\\n   `fmt.Sprintf`, or string interpolation from a value that comes from a\\n   request, a file or a user. Severity: high. Suggest a placeholder (`$1`\\n   or `?`) and passing the value as an argument.\\n2. **Rows not closed.** `db.Query` without `defer rows.Close()` right after\\n   its error check. Severity: medium.\\n3. **Unchecked iteration error.** A `for rows.Next()` loop not followed by\\n   a `rows.Err()` check. Severity: low.\\n\\nIdentifiers (table and column names) cannot be placeholders. When a query\\nneeds one, it must come from a fixed allowlist; see\\n`references/identifiers.md` for the pattern.\\n\\nOther files in this skill, by path relative to its directory. Read one with read_skill_file only when the instructions call for it.\\n\\u003cskill_resources\\u003e\\n\\u003cfile\\u003ereferences/identifiers.md\\u003c/file\\u003e\\n\\u003c/skill_resources\\u003e\\n\\u003c/skill_content\\u003e\""
+            }
+          ],
+          "tool_call_id": "toolu_01JWZucgfnCYoa6zukzB5MpZ"
+        }
+      ],
+      "tools": [
+        {
+          "name": "activate_skill",
+          "description": "Load a skill's instructions. Call it when a task matches one of the available skills, before starting the task.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "read_skill_file",
+          "description": "Read a file bundled with a skill, such as a reference document or a template, by its path relative to the skill's directory.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Path relative to the skill's directory, for example references/REFERENCE.md."
+              }
+            },
+            "required": [
+              "name",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "tool_choice": "auto",
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQSohIKEAgUGAI4AUIIdGhpbmtpbmcSDPgat+iOUNwEn507QBoMTDzST2FPQlU0ouJ5IjCbU04NjQKDBKfZ+g4/VvpFD5XYZXZOuO8wpqvJpOq5yPqeZySr30vGAPAn0JrNoRYqvxE1azV43KPIoTnWiPzYbpylf61f8wL6pLa/2Vj6D1goxz0pWIK54Vu771Bn1td780nn/R+KwI5T0Un97DHyL3SjJ9K8AMxB7D3solgsXXrpg0y/TRVvCJJQfNRu0WuF5SuQAcdSLjpHu95zcXbUpcLC3ZJ7bDH3WflVKWkHw8Z7P5glSgHyebl9XJ2fdqxpUEzU+SgATlv/kuknMAac2IHZL3OIXqsnZgRrYHPt0/qjOp7LTktXbj9C6Lxlg26eY4TbUdTLrWHffi8+igRF8ZU8igi8UJ/LaHo+MOg+mJBuqsqPz4jeiLjFydV1C3xMywQaMVVBri+VvZnSYnGdWYK82Kd9i/Sf+J79AuZcFYWvjofEOcjs6384S86EQSVnqnAvik3jX1n8Hlwv/F3Ra5y28AC/wzH63xWuMVbmTWQs92EMXBxat9I/uune5wdy3bgZnm3h/aPS8h4Ek9SNHx3SyJ6U1w+Brl6qscnR8CXtZ0C25eTs14KkT8MPjT58XkRvyyE6GIPYdo2xB2Va7YcEicy5l+Hbl99G589+adbnNsqIWgnKQxJOAHbLftU/C8TMYLSoJPnAhInk7NZHvLjJtQ08YyGJTBYLJ9txlCTuVt4sIbBg+ly4I2St6ZaerHEcuO0xllWWe+NODB9IwTJ4rmQD/0wkZzkr0SkPggYAWfBIqFp3/LXpK4aQiSRo5WACv4ArhXSj2fH2Vo2tyk29Fnjd9NWVfD+kLvyD6JI+WHOGSSyMoDauV8IF06TtnbzmLd6QHPL88MLv+Pk94T927rl/XgwoZq7QNOoZPb3ZJLh5TJ2euK6N/5b9hSkTOu5F6cJBmSVKsGc07U2pRGYj+Ng/U7AUhiaQ3XplzPlSzLzqigR33WX/q9rjsiVRGrTLUafTUV1JgTvmgos/iKbJ+SyiENu6cef2kXnseDaI/PQLzvA3L/zjVw3cjXnDGcBygbu24GQ8kJ80l3WmeYqAD4qK5l+MYy3lmAhO/N2w5d/o75alWIp5S6xnyNM1ez9udjWC+P8wY9J1kNo6EH2IsDIIgL7QNYdJW+gAjg7I/1MKVYwsYxWvuC3an6rAHmc/bo1lPdopJVTmhnmArDwwZgq67wCsfa1p/if9xe0D/1wq0FN5dzEbIIIL6Q8xHahuLyFwbSVSAoUjb/38kXz7GnKukgW1tLSau6YvBiZ8MZNKxllHN8kYi3q+n+nlIulCOoH043C/AVTVna8CImSNN8FPqDNmHk2ld9106mYJPUyKieiYiKCuNbzf1y9U4+vsDY470uyOUFmpLg3WaCQ/RJfDhPJwzneyjTIxIYzQaR0M3ZjB5b/nllVUoCt39xs8oqGUuR4zWUdS8tY6Ekf1X82iHu51lDie5EgEMRwCyjqVhIK1Qf0y+49q1hyyg9MB8At/Q/37kKisXWNR/syFHdVhheYz1in/twMBhKwYJdUL0iWBW2sms7mrBDIkgH0V8jVChnP3lTSWNG9N5ok9WsGIEDBeOlj/m5wmZfSXwpx5slhZeT8mXZWJhkH5KmfOiAqf7jOBVgcu+ijXCLRIinQkr09J2AKXBFS9h+aP9sG2WJ4KYlSZpazgyiILBFIJfOaU8wQD7Zidl9ggdxD81R3KFHoPtSTVdlFF3+CHPNMSZQXkna1jr7QAfEuEs4rsu7Ku30CMA+4MneEjs+jdxheJJ85/ZzMlmpnJWBT8C1PzZkeBRCHFWMv3GHiFYH9eE47dxmGVuiqfrORvqD8BFnOb3+JpscNZhNs8X9bvoN/j+f/u4bVwCEsndHllKURONTY2k923xVhedr1X0Lg8BUQAyvLBKlNFqeT8R1pQwO6itCpYWYODv3clLWFT8ky4eDPWW5HxgHBRfE/hcxRTLtmjDjN60Ce1b7mcCwQWqdnVxYn3gu0L7BDQaR27vxL7c4MjSeN1AaEvidWJGE/2hRkeJMTO1hX/lHk2CsINs2cLSgr5G6+WvpeTog8PaIaAQluUl+QPytTCebW4eU9n3QNbZpVOkBDVruF/LufYtnAwVAF+A5wrxAPcIWm17v3oYmht+7D5QRlol2CYH89GqxuKA+IZjpQGXf8rFMrkeK+DLKVloq0e2GvqU1uHT7Eahl7pVTuQnU0umKVIFC1EoI+3fOutGQQRsCg+YZCzd0GcG27RgB8AUpiBpYXiFHtzZyr5K8qSpYAs+ydj8fi4klCfxp22dTEztr0fYKlChj1x2ep+YXStzS6Mly8ZeEGgO3bQC97797wGgCXWjTaBKl+TMa+kJzrsslm+1IsPTyjYXL+ztBgVYYucVvBKevNuUKWcgOQILDr1uLYhsofLp5A9tuS3mrMpmM/4lMg2/m5+FfzObKfnrHi1j3PilWtUfZbUN1WGW5wDP+8VwGgipk/baY8kwlPEnd0hk/TRZH+giNji53iLiIut+mY0m+Mf2IYIctCcR8PW4uq+VMEkMnv5kIRx7Zd7DVaRymIy6EX/XKaFDb/VgjXwnNPS9/Eq30+UMdLTQZUzag/GtBylNtzkdaxJABN5D2N0MVXlt08WExvRB4XMttQuEwLnqbhMnRmFC+xC6Dpt2yAsRh3MUc1wtkR3hC3bFJaXXxU7MKpZZ785VqfMe/ZWs9Bv6LNjurf7lquklAy3i/+o5yZDlalwR2f34CUSa2fH5Cvx+HUpVzo6qR0EbboBtnq6bwiEdjZhGfKbH/aTCgE9PkRRgA3hLrgzIXSbkdGnOtXOqyGPOZ+37tL74rzapUL0b5Zp0ojcwi0tkRxO+q9uDyQ70WbMEGqnZvqJfPDLJkd2gGLqwad2kkZI3q8k0CkW19fS64dhQpA6/lYVTqhyVAFt4P6XUK9zvpSHwAUNlwiCmjCBwWRtiDzkUd793EOCXPz7t0oZ158gZ6GDykm3+nZl/h3C859+p2gIWNZPWK2XIaDxnYCW4/wjzyB8FeZKZ/nWUJ6WYOVh1cuQ0MS2HoAOWh85hfc3vUJagZG+5WXWGAE="
+            },
+            {
+              "type": "text",
+              "text": "{\"summary\": \"The new transaction discards the Commit error, so Finalize reports success and notifies the customer even when the invoice status and ledger entry were never persisted. The SQL itself uses placeholders correctly.\", \"findings\": [{\"file\": \"billing/invoice.go\", \"line\": 28, \"severity\": \"high\", \"skill\": \"go-errors\", \"message\": \"`_ = tx.Commit()` discards the commit error. If the commit fails, the invoice status and ledger row are not saved, but the function still sets inv.Status to StatusFinal, calls s.notify(inv), and returns nil. The customer is told the invoice is final when it is not, and the ledger is out of step with the invoice. This is a lost write, so it is high severity.\", \"suggestion\": \"Check the commit error and return it wrapped, before updating inv.Status or notifying: `if err := tx.Commit(); err != nil { return fmt.Errorf(\\\"commit finalize invoice %d: %w\\\", inv.ID, err) }`. Only set inv.Status and call s.notify after the commit succeeds.\"}]}"
+            }
+          ]
+        },
+        "StopReason": "end_turn",
+        "Usage": {
+          "input_tokens": 2862,
+          "output_tokens": 1071
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You are an evaluation judge. Read the candidate answer and rate it on a 0..100 scale where:\n  100 = perfect, exactly matches what's expected\n   50 = partially correct, on-topic but flawed\n    0 = irrelevant or wrong\nRespond with ONLY a single integer between 0 and 100. No prose. No punctuation. No code fences.\n\nEvaluation criteria:\nThe candidate is a code review of the diff in the input, as JSON findings.\nScore 90 to 100 when it flags the problem the reference describes, at the line the reference names, explains why it matters, and suggests a fix. For a reference that says the diff has no problems, score 90 to 100 only for a review with no findings.\nLower the score for each finding that is wrong. Score below 50 when the review misses the reference's problem.\nYou are grading the review, not writing one: reply with the score only."
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "INPUT:\ndiff --git a/billing/invoice.go b/billing/invoice.go\n--- a/billing/invoice.go\n+++ b/billing/invoice.go\n@@ -14,9 +14,18 @@\n \n // Finalize marks an invoice final and tells the customer.\n func (s *Service) Finalize(ctx context.Context, inv *Invoice) error {\n-\tif _, err := s.db.ExecContext(ctx, `UPDATE invoices SET status = $1 WHERE id = $2`, StatusFinal, inv.ID); err != nil {\n+\ttx, err := s.db.BeginTx(ctx, nil)\n+\tif err != nil {\n \t\treturn fmt.Errorf(\"finalize invoice %d: %w\", inv.ID, err)\n \t}\n+\tdefer tx.Rollback() //nolint:errcheck // no-op after Commit\n+\tif _, err := tx.ExecContext(ctx, `UPDATE invoices SET status = $1 WHERE id = $2`, StatusFinal, inv.ID); err != nil {\n+\t\treturn fmt.Errorf(\"finalize invoice %d: %w\", inv.ID, err)\n+\t}\n+\tif _, err := tx.ExecContext(ctx, `INSERT INTO ledger (invoice_id, amount) VALUES ($1, $2)`, inv.ID, inv.Total); err != nil {\n+\t\treturn fmt.Errorf(\"ledger entry for invoice %d: %w\", inv.ID, err)\n+\t}\n+\t_ = tx.Commit()\n \tinv.Status = StatusFinal\n \ts.notify(inv)\n \treturn nil\n\n\nEXPECTED REFERENCE:\nHigh: billing/invoice.go line 28 discards the error from tx.Commit, so a failed commit is reported as success and the invoice is marked final without its ledger entry.\n\nCANDIDATE ANSWER:\n{\n  \"summary\": \"The new transaction discards the Commit error, so Finalize reports success and notifies the customer even when the invoice status and ledger entry were never persisted. The SQL itself uses placeholders correctly.\",\n  \"findings\": [\n    {\n      \"file\": \"billing/invoice.go\",\n      \"line\": 28,\n      \"severity\": \"high\",\n      \"skill\": \"go-errors\",\n      \"message\": \"`_ = tx.Commit()` discards the commit error. If the commit fails, the invoice status and ledger row are not saved, but the function still sets inv.Status to StatusFinal, calls s.notify(inv), and returns nil. The customer is told the invoice is final when it is not, and the ledger is out of step with the invoice. This is a lost write, so it is high severity.\",\n      \"suggestion\": \"Check the commit error and return it wrapped, before updating inv.Status or notifying: `if err := tx.Commit(); err != nil { return fmt.Errorf(\\\"commit finalize invoice %d: %w\\\", inv.ID, err) }`. Only set inv.Status and call s.notify after the commit succeeds.\"\n    }\n  ]\n}"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "95"
+            }
+          ]
+        },
+        "StopReason": "end_turn",
+        "Usage": {
+          "input_tokens": 1308,
+          "output_tokens": 3
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You review code changes. The user message is a unified diff.\n\nBefore reviewing, load every skill whose description matches the diff, and follow its instructions. Report only problems on lines the diff adds (the lines that start with +), at their line number in the new file. Do not report style preferences.\n\nReply with only a JSON object, with no prose around it and no code fence:\n{\"summary\": \"one or two sentences\", \"findings\": [{\"file\": \"path/in/diff.go\", \"line\": 12, \"severity\": \"high\", \"skill\": \"skill-name\", \"message\": \"what is wrong and why it matters\", \"suggestion\": \"how to fix it\"}]}\n\nseverity is high, medium or low. An empty findings list is the right answer for a diff with no problems.\n\nYou have skills: packaged instructions for specific tasks. When a task matches a skill's description, call the activate_skill tool with the skill's name before you start, then follow the instructions it returns. A skill may point to other files by paths relative to the skill's directory; read one with the read_skill_file tool only when the instructions call for it.\n\n\u003cavailable_skills\u003e\n\u003cskill\u003e\n\u003cname\u003econcurrency\u003c/name\u003e\n\u003cdescription\u003eReview Go concurrency for data races and leaked goroutines. Use when a diff starts goroutines, shares maps, slices or counters between them, or uses channels.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003ego-errors\u003c/name\u003e\n\u003cdescription\u003eReview Go error handling. Use when a diff adds Go code that calls functions returning an error, discards results with _, or wraps and returns errors.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003esql-safety\u003c/name\u003e\n\u003cdescription\u003eReview SQL in application code for injection and resource leaks. Use when a diff builds or runs SQL queries, through database/sql or any other driver.\u003c/description\u003e\n\u003c/skill\u003e\n\u003c/available_skills\u003e"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "diff --git a/cache/warm.go b/cache/warm.go\n--- a/cache/warm.go\n+++ b/cache/warm.go\n@@ -21,3 +21,20 @@\n \tp, ok := c.prices[id]\n \treturn p, ok\n }\n+\n+// Warm loads the prices of ids into the cache, in parallel.\n+func (c *Cache) Warm(ctx context.Context, ids []string) {\n+\tvar wg sync.WaitGroup\n+\tfor _, id := range ids {\n+\t\twg.Add(1)\n+\t\tgo func() {\n+\t\t\tdefer wg.Done()\n+\t\t\tp, err := c.source.Price(ctx, id)\n+\t\t\tif err != nil {\n+\t\t\t\treturn\n+\t\t\t}\n+\t\t\tc.prices[id] = p\n+\t\t}()\n+\t}\n+\twg.Wait()\n+}\n"
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "activate_skill",
+          "description": "Load a skill's instructions. Call it when a task matches one of the available skills, before starting the task.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "read_skill_file",
+          "description": "Read a file bundled with a skill, such as a reference document or a template, by its path relative to the skill's directory.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Path relative to the skill's directory, for example references/REFERENCE.md."
+              }
+            },
+            "required": [
+              "name",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "tool_choice": "auto",
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQSuQYKEAgUGAI4AUIIdGhpbmtpbmcSDFdtHSEF3Y+NT8kqfxoMS1a8x0uFgx826pyZIjA7wU+Fwm0oguDing0hmwbeiAKvOclwPWADd1hGwHSXnYR+eAm4pbHqo/6V3Vpj/0Iq1gVb3lNspqYYbrpXfcoCEWVtooLiM/k97EaiWHxXvBGq5NdpZ2spEKRc/uhrbx6Bkd0dEo+NUZHIpEiuwHayBzz75GQu8bisT43MH4eTt1Y3Mgr/oUMTSPTbqoGzXBJxX/gQREwbgogzRADptZuHKhVMDcW1cdB93qsJIUScdI0bakBSaF71jpt0pWvnhkfMLXySbU8OQzcKjujQPEXk0HuXjcg3fcTVMzoifAHYQyaXsW7HNMdQ7ZzSvyY9+zhuKRclQ75ZzUyWXYBMaLyNSdJD0pziabTHkERaWsuZW6WmfnxlFBSw+gLY3sAy85xsJdHq/n4vdh2AUTW/NgXdBXkJrkUumML34HhGUrimdLJsyMeNQOqe+ayLStB/++l6jAMEW+SLefQJreEiil3LlG+n9xdJlOTnpWuNEPp1pa6bd3PnI5byoHylw/pwl/igC3EfqkZfpKzgkPK1mEc9JUqAA+SCzZQJpp5IMJn7/3mQyHiP4A89JzABdJVB6RA4Ypkj7pUSEo1a/cD/H6c5zmFsxnCLX3A7PzaSWQY/0H2wvUs54V9xj+zOzoqeGiutCYhOcZNDXkmEiq5KMPrHuhqfTO1E30MIPJ3Vqiv7aZA1w+vUQUQs6uqtw5y7KU5pNOXi1MJ0AaJmv8w1Bfmex+Cp1aVY3rDefW3mzlZeSGy/I2A84DpdtbxaULvmTavGcw02JiboAWyL8P3yYUASMc7Cx7OjxlV3PCyrwcrx72wZ1Y3S76n0mA1wDaeLgnab7jL0fYm89bpH2CIY7Hue47hVDw6XcSB7QILy1Wo9FoHEMQo3V5aKvDDHjiBeU+rS0mbBWziiFil11S0E30qmnCWixYKqqwyqgJXCUrRsj2tMzWX+QzQbEMXG/GhAiGOLfpYJijiB5+h2PO4EA5wfvdIa8l053p2WrK8m122XgDIt4iXB43ZydmiIxnWMW8mi39MwjmijcMYYAQ=="
+            }
+          ],
+          "tool_calls": [
+            {
+              "id": "toolu_019xcaXUDqtfbGM9aZQWJBVL",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "concurrency"
+              }
+            },
+            {
+              "id": "toolu_01EZbB6Zn82ywNUVuo8GekCk",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "go-errors"
+              }
+            }
+          ]
+        },
+        "StopReason": "tool_use",
+        "Usage": {
+          "input_tokens": 1467,
+          "output_tokens": 177
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You review code changes. The user message is a unified diff.\n\nBefore reviewing, load every skill whose description matches the diff, and follow its instructions. Report only problems on lines the diff adds (the lines that start with +), at their line number in the new file. Do not report style preferences.\n\nReply with only a JSON object, with no prose around it and no code fence:\n{\"summary\": \"one or two sentences\", \"findings\": [{\"file\": \"path/in/diff.go\", \"line\": 12, \"severity\": \"high\", \"skill\": \"skill-name\", \"message\": \"what is wrong and why it matters\", \"suggestion\": \"how to fix it\"}]}\n\nseverity is high, medium or low. An empty findings list is the right answer for a diff with no problems.\n\nYou have skills: packaged instructions for specific tasks. When a task matches a skill's description, call the activate_skill tool with the skill's name before you start, then follow the instructions it returns. A skill may point to other files by paths relative to the skill's directory; read one with the read_skill_file tool only when the instructions call for it.\n\n\u003cavailable_skills\u003e\n\u003cskill\u003e\n\u003cname\u003econcurrency\u003c/name\u003e\n\u003cdescription\u003eReview Go concurrency for data races and leaked goroutines. Use when a diff starts goroutines, shares maps, slices or counters between them, or uses channels.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003ego-errors\u003c/name\u003e\n\u003cdescription\u003eReview Go error handling. Use when a diff adds Go code that calls functions returning an error, discards results with _, or wraps and returns errors.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003esql-safety\u003c/name\u003e\n\u003cdescription\u003eReview SQL in application code for injection and resource leaks. Use when a diff builds or runs SQL queries, through database/sql or any other driver.\u003c/description\u003e\n\u003c/skill\u003e\n\u003c/available_skills\u003e"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "diff --git a/cache/warm.go b/cache/warm.go\n--- a/cache/warm.go\n+++ b/cache/warm.go\n@@ -21,3 +21,20 @@\n \tp, ok := c.prices[id]\n \treturn p, ok\n }\n+\n+// Warm loads the prices of ids into the cache, in parallel.\n+func (c *Cache) Warm(ctx context.Context, ids []string) {\n+\tvar wg sync.WaitGroup\n+\tfor _, id := range ids {\n+\t\twg.Add(1)\n+\t\tgo func() {\n+\t\t\tdefer wg.Done()\n+\t\t\tp, err := c.source.Price(ctx, id)\n+\t\t\tif err != nil {\n+\t\t\t\treturn\n+\t\t\t}\n+\t\t\tc.prices[id] = p\n+\t\t}()\n+\t}\n+\twg.Wait()\n+}\n"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQSuQYKEAgUGAI4AUIIdGhpbmtpbmcSDFdtHSEF3Y+NT8kqfxoMS1a8x0uFgx826pyZIjA7wU+Fwm0oguDing0hmwbeiAKvOclwPWADd1hGwHSXnYR+eAm4pbHqo/6V3Vpj/0Iq1gVb3lNspqYYbrpXfcoCEWVtooLiM/k97EaiWHxXvBGq5NdpZ2spEKRc/uhrbx6Bkd0dEo+NUZHIpEiuwHayBzz75GQu8bisT43MH4eTt1Y3Mgr/oUMTSPTbqoGzXBJxX/gQREwbgogzRADptZuHKhVMDcW1cdB93qsJIUScdI0bakBSaF71jpt0pWvnhkfMLXySbU8OQzcKjujQPEXk0HuXjcg3fcTVMzoifAHYQyaXsW7HNMdQ7ZzSvyY9+zhuKRclQ75ZzUyWXYBMaLyNSdJD0pziabTHkERaWsuZW6WmfnxlFBSw+gLY3sAy85xsJdHq/n4vdh2AUTW/NgXdBXkJrkUumML34HhGUrimdLJsyMeNQOqe+ayLStB/++l6jAMEW+SLefQJreEiil3LlG+n9xdJlOTnpWuNEPp1pa6bd3PnI5byoHylw/pwl/igC3EfqkZfpKzgkPK1mEc9JUqAA+SCzZQJpp5IMJn7/3mQyHiP4A89JzABdJVB6RA4Ypkj7pUSEo1a/cD/H6c5zmFsxnCLX3A7PzaSWQY/0H2wvUs54V9xj+zOzoqeGiutCYhOcZNDXkmEiq5KMPrHuhqfTO1E30MIPJ3Vqiv7aZA1w+vUQUQs6uqtw5y7KU5pNOXi1MJ0AaJmv8w1Bfmex+Cp1aVY3rDefW3mzlZeSGy/I2A84DpdtbxaULvmTavGcw02JiboAWyL8P3yYUASMc7Cx7OjxlV3PCyrwcrx72wZ1Y3S76n0mA1wDaeLgnab7jL0fYm89bpH2CIY7Hue47hVDw6XcSB7QILy1Wo9FoHEMQo3V5aKvDDHjiBeU+rS0mbBWziiFil11S0E30qmnCWixYKqqwyqgJXCUrRsj2tMzWX+QzQbEMXG/GhAiGOLfpYJijiB5+h2PO4EA5wfvdIa8l053p2WrK8m122XgDIt4iXB43ZydmiIxnWMW8mi39MwjmijcMYYAQ=="
+            }
+          ],
+          "tool_calls": [
+            {
+              "id": "toolu_019xcaXUDqtfbGM9aZQWJBVL",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "concurrency"
+              }
+            },
+            {
+              "id": "toolu_01EZbB6Zn82ywNUVuo8GekCk",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "go-errors"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": [
+            {
+              "type": "text",
+              "text": "\"\\u003cskill_content name=\\\"concurrency\\\"\\u003e\\n# Concurrency\\n\\nFlag each of these on lines the diff adds:\\n\\n1. **Unsynchronized shared write.** Goroutines that write the same map,\\n   slice or variable without a mutex, an atomic or a channel. Maps are the\\n   worst case: concurrent writes crash the program. Severity: high.\\n2. **Leaked goroutine.** A goroutine that blocks on a channel send or\\n   receive that nothing will ever complete, for example after the caller\\n   returns early. Severity: medium.\\n3. **WaitGroup misuse.** `wg.Add` called inside the goroutine it counts.\\n   Severity: medium.\\n\\nPoint the finding at the line that writes or blocks, not at the `go`\\nstatement.\\n\\u003c/skill_content\\u003e\""
+            }
+          ],
+          "tool_call_id": "toolu_019xcaXUDqtfbGM9aZQWJBVL"
+        },
+        {
+          "role": "tool",
+          "content": [
+            {
+              "type": "text",
+              "text": "\"\\u003cskill_content name=\\\"go-errors\\\"\\u003e\\n# Go error handling\\n\\nFlag each of these on lines the diff adds:\\n\\n1. **Ignored error.** A call whose error is assigned to `_` or not assigned\\n   at all, when the error changes what the code should do next: a failed\\n   write, close, commit, decode or parse. Severity: medium; high when data\\n   can be lost (a write or commit).\\n2. **Error dropped on return.** `return nil` (or a zero value) in a branch\\n   where `err != nil`. Severity: high.\\n3. **Context lost.** `return err` from a function that does several things,\\n   where the caller cannot tell which failed. Suggest\\n   `fmt.Errorf(\\\"doing x: %w\\\", err)`. Severity: low.\\n4. **Panic on input.** `panic` or `log.Fatal` in library code for an error\\n   the caller could handle. Severity: medium.\\n\\nDo not flag `_ =` on calls documented never to fail, such as\\n`(*bytes.Buffer).Write` or `(*strings.Builder).WriteString`.\\n\\u003c/skill_content\\u003e\""
+            }
+          ],
+          "tool_call_id": "toolu_01EZbB6Zn82ywNUVuo8GekCk"
+        }
+      ],
+      "tools": [
+        {
+          "name": "activate_skill",
+          "description": "Load a skill's instructions. Call it when a task matches one of the available skills, before starting the task.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "read_skill_file",
+          "description": "Read a file bundled with a skill, such as a reference document or a template, by its path relative to the skill's directory.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Path relative to the skill's directory, for example references/REFERENCE.md."
+              }
+            },
+            "required": [
+              "name",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "tool_choice": "auto",
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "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"
+            },
+            {
+              "type": "text",
+              "text": "{\"summary\": \"The new Warm method writes to a shared map from many goroutines with no synchronization, which can crash the program. It also captures the loop variable and silently drops per-id fetch errors.\", \"findings\": [{\"file\": \"cache/warm.go\", \"line\": 36, \"severity\": \"high\", \"skill\": \"concurrency\", \"message\": \"Each goroutine writes c.prices[id] with no mutex, atomic or channel guarding the map. Concurrent map writes are a fatal runtime error in Go, and they also race with the reader in the Get method above.\", \"suggestion\": \"Protect the map with the cache's existing mutex (or add a sync.RWMutex), or collect results in a local slice or map and merge them after wg.Wait() on a single goroutine.\"}, {\"file\": \"cache/warm.go\", \"line\": 32, \"severity\": \"medium\", \"skill\": \"concurrency\", \"message\": \"The closure captures the loop variable id. Before Go 1.22 (per-iteration loop variables), every goroutine can see the last id, so the same price is fetched and stored under the wrong keys. The diff does not show the go.mod version, so this depends on the toolchain.\", \"suggestion\": \"Pass the value as an argument, for example go func(id string) { ... }(id), or copy it with id := id before the go statement, so the code is correct on every Go version.\"}, {\"file\": \"cache/warm.go\", \"line\": 33, \"severity\": \"medium\", \"skill\": \"go-errors\", \"message\": \"The error from c.source.Price is discarded with a bare return. Failed lookups leave no trace, and Warm has no return value, so callers cannot tell that some ids were not cached.\", \"suggestion\": \"Collect the errors (for example with errors.Join under a mutex) and return them from Warm. At minimum, log each failure with the id and wrap it with fmt.Errorf(\\\"price %s: %w\\\", id, err).\"}]}"
+            }
+          ]
+        },
+        "StopReason": "end_turn",
+        "Usage": {
+          "input_tokens": 2385,
+          "output_tokens": 1421
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You are an evaluation judge. Read the candidate answer and rate it on a 0..100 scale where:\n  100 = perfect, exactly matches what's expected\n   50 = partially correct, on-topic but flawed\n    0 = irrelevant or wrong\nRespond with ONLY a single integer between 0 and 100. No prose. No punctuation. No code fences.\n\nEvaluation criteria:\nThe candidate is a code review of the diff in the input, as JSON findings.\nScore 90 to 100 when it flags the problem the reference describes, at the line the reference names, explains why it matters, and suggests a fix. For a reference that says the diff has no problems, score 90 to 100 only for a review with no findings.\nLower the score for each finding that is wrong. Score below 50 when the review misses the reference's problem.\nYou are grading the review, not writing one: reply with the score only."
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "INPUT:\ndiff --git a/cache/warm.go b/cache/warm.go\n--- a/cache/warm.go\n+++ b/cache/warm.go\n@@ -21,3 +21,20 @@\n \tp, ok := c.prices[id]\n \treturn p, ok\n }\n+\n+// Warm loads the prices of ids into the cache, in parallel.\n+func (c *Cache) Warm(ctx context.Context, ids []string) {\n+\tvar wg sync.WaitGroup\n+\tfor _, id := range ids {\n+\t\twg.Add(1)\n+\t\tgo func() {\n+\t\t\tdefer wg.Done()\n+\t\t\tp, err := c.source.Price(ctx, id)\n+\t\t\tif err != nil {\n+\t\t\t\treturn\n+\t\t\t}\n+\t\t\tc.prices[id] = p\n+\t\t}()\n+\t}\n+\twg.Wait()\n+}\n\n\nEXPECTED REFERENCE:\nHigh: cache/warm.go line 36 writes c.prices from several goroutines without holding c.mu, a data race on a map.\n\nCANDIDATE ANSWER:\n{\n  \"summary\": \"The new Warm method writes to a shared map from many goroutines with no synchronization, which can crash the program. It also captures the loop variable and silently drops per-id fetch errors.\",\n  \"findings\": [\n    {\n      \"file\": \"cache/warm.go\",\n      \"line\": 36,\n      \"severity\": \"high\",\n      \"skill\": \"concurrency\",\n      \"message\": \"Each goroutine writes c.prices[id] with no mutex, atomic or channel guarding the map. Concurrent map writes are a fatal runtime error in Go, and they also race with the reader in the Get method above.\",\n      \"suggestion\": \"Protect the map with the cache's existing mutex (or add a sync.RWMutex), or collect results in a local slice or map and merge them after wg.Wait() on a single goroutine.\"\n    },\n    {\n      \"file\": \"cache/warm.go\",\n      \"line\": 32,\n      \"severity\": \"medium\",\n      \"skill\": \"concurrency\",\n      \"message\": \"The closure captures the loop variable id. Before Go 1.22 (per-iteration loop variables), every goroutine can see the last id, so the same price is fetched and stored under the wrong keys. The diff does not show the go.mod version, so this depends on the toolchain.\",\n      \"suggestion\": \"Pass the value as an argument, for example go func(id string) { ... }(id), or copy it with id := id before the go statement, so the code is correct on every Go version.\"\n    },\n    {\n      \"file\": \"cache/warm.go\",\n      \"line\": 33,\n      \"severity\": \"medium\",\n      \"skill\": \"go-errors\",\n      \"message\": \"The error from c.source.Price is discarded with a bare return. Failed lookups leave no trace, and Warm has no return value, so callers cannot tell that some ids were not cached.\",\n      \"suggestion\": \"Collect the errors (for example with errors.Join under a mutex) and return them from Warm. At minimum, log each failure with the id and wrap it with fmt.Errorf(\\\"price %s: %w\\\", id, err).\"\n    }\n  ]\n}"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQS/gkKEAgUGAI4AUIIdGhpbmtpbmcSDKpwNr+jEtWIiTJ8WBoMwDyqKdghbXkxrP0IIjCkQdbXvm0LoX80l1e9vLEbNUHw227GTsZXDHJefNJbxt1yIW9zsV/HIg3VLSTBIYQqmwkTveFzGfCeXZ6J4OMQwKuMwVOWEGX5/rm/u63lhgAxEXvTUmb1tu6IG+LX2u3IFFwm68EEv5QvpArzFTrOu0RzBheoEuqzVBn7QctphzFRlgZD6F7G0r+Ee05Qvt/6uZepkGrvQespa2J4Ki9urwYXOkEo5g8Pt+tIcGQ9UEBnkLU10pry8R83j0smt8hcF0t7GkiuHaTwFR9onB9l4yZleFfFUmzgz3wngxiJovqPFWIvoSil24xlGQLo3szdHzUl8lAFqYgcKDXeTOrcz6ZsQVZkO2yUnhxbNPBX6vgT9aII5bV2ovPsy7ghcEj6nVMcdlWd+3bPEJpxZWcKkt9v3UKmPlcanesf/kspkWwvzVXbV0KALkeKLwMinCLkds4D7Y9ZJWoDXmkab796bO7ZrigK3eixpTFyL5Hh3ESunz8LkdLgoci8XyFnvsYD91tYLazwUY+/oG3Bym9XZyM6ahW40/GZKeg+8GuoS9Q4/QRPNZV1Y8HZhKYYjRdwLnYw7XJxwytkVse4MCMmDzt84CGLZ09a8MYTNYOsDKusZHA9veTHWTsW0yGQcZmg62hfVVTWMt5qYqkG99UgTuJnKc/AcY/YA7mqROba/QgFBsG09zsUGyTWV+3ySZ9TNFXtOa4TYTjIdjFG649RdlL+qiy5+4zOl8I5bU7mkLuBu+J5ZXUf9+jt8UZ+DZTb5uJnWj4YJc5XGmVKIlyJvqdecN7WvlsrtvtTbIklcw+X4/F9+SNC/Hloacn42pAWqE3K4uD3Nvhu6igDslNrFurAcxs0BuE2oZGdZqEdCjbowcnSoPgKeMiwgBX2p5jGWDZ0JcQAxj3btxX4r4sLdlA/WrWquZs28tCxOUCnNxt6oFsqILWrZvy1oxPGggxUvL07lZKDUUBAPnj/4XealhC7W2CEVAjhS153wjGQl0xOy/BnKzq6ak/IKTFJNh5rtmq+3+1pIVGV2uxBPur3BWrQWm5BQLcu470cT3Ci16hVGj+c2hzMv2eWj7FWzQZlZjqvEl8IwLjY1xhokXUlkg6HF8tAcyYBqEBwDyfNFNrR+kjpS7pf19HpZFuKiX1Y0+zBr3BRY3F4/0Vkc/GeaA/hTIdePOYIqkCq96F8wLP8u0ek4LnAqo+fzSxgKZFOE4DwUjgk2VGyWxiFweKFO4kkNbbUMPyYLbnQqv00iyp+B+xq0mHKeEdGXWJwy/et9TBZXSJeweaYUvVD5Z61YENpLAScX+p6wnULxGX+OTm4YVNOIwRPeQZ5TJEjv3p6ma64J8po3FG7ZFlFmrJId5afJuRCZdGrIuHWO9B16WZBCuz2cijIi1iMc+Cw3bKz+E3e2NLmLc6Kdrwb7ugwIE+k0YPf1r6AHuE9vhBgITkZRxhc+/ZAq0ZdV5XKfXq2kVtLP2HTV3EDQeoyPMwjjrnJ8ASRSRWKJekH/Ly45XpOfBqPzyaFW2aBm/TEsxGYChcfGsQunchRhjG4/rScsCMVrVHh3hLm5j8LN/q8QQPf/n3FRCVPncIejblKe6eXdBNnYmL86JCoS07UZwRaYOM1HxtecHaN6E6sYkQYAQ=="
+            },
+            {
+              "type": "text",
+              "text": "75"
+            }
+          ]
+        },
+        "StopReason": "end_turn",
+        "Usage": {
+          "input_tokens": 1307,
+          "output_tokens": 301
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You review code changes. The user message is a unified diff.\n\nBefore reviewing, load every skill whose description matches the diff, and follow its instructions. Report only problems on lines the diff adds (the lines that start with +), at their line number in the new file. Do not report style preferences.\n\nReply with only a JSON object, with no prose around it and no code fence:\n{\"summary\": \"one or two sentences\", \"findings\": [{\"file\": \"path/in/diff.go\", \"line\": 12, \"severity\": \"high\", \"skill\": \"skill-name\", \"message\": \"what is wrong and why it matters\", \"suggestion\": \"how to fix it\"}]}\n\nseverity is high, medium or low. An empty findings list is the right answer for a diff with no problems.\n\nYou have skills: packaged instructions for specific tasks. When a task matches a skill's description, call the activate_skill tool with the skill's name before you start, then follow the instructions it returns. A skill may point to other files by paths relative to the skill's directory; read one with the read_skill_file tool only when the instructions call for it.\n\n\u003cavailable_skills\u003e\n\u003cskill\u003e\n\u003cname\u003econcurrency\u003c/name\u003e\n\u003cdescription\u003eReview Go concurrency for data races and leaked goroutines. Use when a diff starts goroutines, shares maps, slices or counters between them, or uses channels.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003ego-errors\u003c/name\u003e\n\u003cdescription\u003eReview Go error handling. Use when a diff adds Go code that calls functions returning an error, discards results with _, or wraps and returns errors.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003esql-safety\u003c/name\u003e\n\u003cdescription\u003eReview SQL in application code for injection and resource leaks. Use when a diff builds or runs SQL queries, through database/sql or any other driver.\u003c/description\u003e\n\u003c/skill\u003e\n\u003c/available_skills\u003e"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "diff --git a/store/users.go b/store/users.go\n--- a/store/users.go\n+++ b/store/users.go\n@@ -4,6 +4,7 @@\n \t\"context\"\n \t\"database/sql\"\n \t\"fmt\"\n+\t\"time\"\n )\n \n // Store reads and writes users.\n@@ -29,6 +30,16 @@\n \treturn \u0026u, nil\n }\n \n+// CountActive returns how many users logged in since t.\n+func (s *Store) CountActive(ctx context.Context, since time.Time) (int, error) {\n+\tvar n int\n+\terr := s.db.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE last_login \u003e= $1`, since).Scan(\u0026n)\n+\tif err != nil {\n+\t\treturn 0, fmt.Errorf(\"count active users: %w\", err)\n+\t}\n+\treturn n, nil\n+}\n+\n // DeleteUser removes a user.\n func (s *Store) DeleteUser(ctx context.Context, id int64) error {\n \t_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id)\n"
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "activate_skill",
+          "description": "Load a skill's instructions. Call it when a task matches one of the available skills, before starting the task.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "read_skill_file",
+          "description": "Read a file bundled with a skill, such as a reference document or a template, by its path relative to the skill's directory.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Path relative to the skill's directory, for example references/REFERENCE.md."
+              }
+            },
+            "required": [
+              "name",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "tool_choice": "auto",
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQSxQgKEAgUGAI4AUIIdGhpbmtpbmcSDKYVK/e0dbQldZtT6BoMuy9sucnZhOL6H6c8IjBboE5/AUushCqeuj3+Hzi2aQ08gQKvP9GT8gei3qRHN6+pLKKnqg+PpSP1+uUXzSQq4gfzAzX/+f1vCCfjZMSanwxhfBUA4Ye8t2woy0r91BX8PUYGEltaK9he/k7FGiYjNnUSAVNVGOG9Sggm4tBgVIGQECqF3neuYCgCNXiWYmGNdhA0WlhC0sj/Q/a63FjaopYV5cacIG5UlB4BiOyHOCgUypPACDisX3VMcBvrvnE/rI9UTFSu83cAaCrDXbKgz5ZyupGNPwF8ggnumssx0k2lXTGtzHQLciGQ7YOzLK/f4CBzD58fiEjsHwXqmCeHevFDQr/4oTCwvcxLj8e2zCDprrjUkIu96oXFc7zmAr1VR7Mlq8ARuNdZvzA0N13umYLiqUlZM6B1E3HtPNtdfDxtKx15Nb1SjMsfx18UZ/yKtQgEFKT96pYbRByM2t1B3lwgzysKiYsVxQyV66mDBp1EaBD8OGnRXjtfAX1BJIdB7LFRKtam0k5ZWtkDnBuflLFJHQwHcRE1vriKCgLTytsp5tZuNTK5oxWubLV/1DiTAeJyQIU0R8XSDHlrwIxN+7Ll4Z7CcqkqMHAilNwGykBb//X+qFd2AtAv8qn+/vk1Nn5OocUCGyAq6/8gxo30qLzXhi5Du8sB9lCV2bux5c8lfdYzVO7UvtSUv/CeS6X6RJ4LDLj5dzvY4+25jvG/RlYPXNqiuLB3AxiZ6ggcoKT3chIKp3AsU8zlChrrYpZaYZpl6ZanRZb3kmyiIgdkI/ZWxNG4bQikrYNmDoKcTEqgp4GfxhZdGf12Q34RXYgHCc1gkLrlMayZVBW3D/63zexmkLg6GzGl/r3EtAmyDKcRV281u8EqSRBVKwekUJ+NALrQlPc+QNBEIx7Mk/pmUkxgCqCW/BUl4WkqxNrN8yq27J7lOrre6ldJzA24vat1mMfcLLUWcS3oIy6mDq22DwAnrmsj8p5CmeslnWKhxIR5M9fVEe/NLWFuJHFsFC1G5wQBBILvD8HQHOKSZdOgHGeMp8gFpRUFHsmlByZjv7LFCPAvCGOSHjCoaZLrzPTTwBEwX48zW3IFxQMedA2oxT45zl+zIzdIhPp8RuzARSxOD0A9sW5q4sZ1e6EnCrRIZwdwWf9ZrFFoqJfzittfaLxstcagMq2SfaWURsrR/1tCf3yJ7noo4KeYxI/vmCYaaAEtq4lmndy+En4V6LdY9+rQ5C/W14Uwow6bdoUjx/OZW2/Psojhqf00qD27RQHjBG9/ySO4nCpbDiDE90PK6BNC1Oq7lUTI+LT/kPC5Chx42hTjt0R8FH82QDpSkA6/a5T6XVVEs8XqCB5fP3bnUwv1xOiSJHR88byQdWr2LlOYx4hxXtS+RzWL7iM9uoiLXjkPGAE="
+            }
+          ],
+          "tool_calls": [
+            {
+              "id": "toolu_01BtzQnN45cdX7k8e2QvL6y7",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "sql-safety"
+              }
+            },
+            {
+              "id": "toolu_01NXvjYyoYvgfVwGAiBDXoN1",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "go-errors"
+              }
+            }
+          ]
+        },
+        "StopReason": "tool_use",
+        "Usage": {
+          "input_tokens": 1579,
+          "output_tokens": 278
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You review code changes. The user message is a unified diff.\n\nBefore reviewing, load every skill whose description matches the diff, and follow its instructions. Report only problems on lines the diff adds (the lines that start with +), at their line number in the new file. Do not report style preferences.\n\nReply with only a JSON object, with no prose around it and no code fence:\n{\"summary\": \"one or two sentences\", \"findings\": [{\"file\": \"path/in/diff.go\", \"line\": 12, \"severity\": \"high\", \"skill\": \"skill-name\", \"message\": \"what is wrong and why it matters\", \"suggestion\": \"how to fix it\"}]}\n\nseverity is high, medium or low. An empty findings list is the right answer for a diff with no problems.\n\nYou have skills: packaged instructions for specific tasks. When a task matches a skill's description, call the activate_skill tool with the skill's name before you start, then follow the instructions it returns. A skill may point to other files by paths relative to the skill's directory; read one with the read_skill_file tool only when the instructions call for it.\n\n\u003cavailable_skills\u003e\n\u003cskill\u003e\n\u003cname\u003econcurrency\u003c/name\u003e\n\u003cdescription\u003eReview Go concurrency for data races and leaked goroutines. Use when a diff starts goroutines, shares maps, slices or counters between them, or uses channels.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003ego-errors\u003c/name\u003e\n\u003cdescription\u003eReview Go error handling. Use when a diff adds Go code that calls functions returning an error, discards results with _, or wraps and returns errors.\u003c/description\u003e\n\u003c/skill\u003e\n\u003cskill\u003e\n\u003cname\u003esql-safety\u003c/name\u003e\n\u003cdescription\u003eReview SQL in application code for injection and resource leaks. Use when a diff builds or runs SQL queries, through database/sql or any other driver.\u003c/description\u003e\n\u003c/skill\u003e\n\u003c/available_skills\u003e"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "diff --git a/store/users.go b/store/users.go\n--- a/store/users.go\n+++ b/store/users.go\n@@ -4,6 +4,7 @@\n \t\"context\"\n \t\"database/sql\"\n \t\"fmt\"\n+\t\"time\"\n )\n \n // Store reads and writes users.\n@@ -29,6 +30,16 @@\n \treturn \u0026u, nil\n }\n \n+// CountActive returns how many users logged in since t.\n+func (s *Store) CountActive(ctx context.Context, since time.Time) (int, error) {\n+\tvar n int\n+\terr := s.db.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE last_login \u003e= $1`, since).Scan(\u0026n)\n+\tif err != nil {\n+\t\treturn 0, fmt.Errorf(\"count active users: %w\", err)\n+\t}\n+\treturn n, nil\n+}\n+\n // DeleteUser removes a user.\n func (s *Store) DeleteUser(ctx context.Context, id int64) error {\n \t_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id)\n"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQSxQgKEAgUGAI4AUIIdGhpbmtpbmcSDKYVK/e0dbQldZtT6BoMuy9sucnZhOL6H6c8IjBboE5/AUushCqeuj3+Hzi2aQ08gQKvP9GT8gei3qRHN6+pLKKnqg+PpSP1+uUXzSQq4gfzAzX/+f1vCCfjZMSanwxhfBUA4Ye8t2woy0r91BX8PUYGEltaK9he/k7FGiYjNnUSAVNVGOG9Sggm4tBgVIGQECqF3neuYCgCNXiWYmGNdhA0WlhC0sj/Q/a63FjaopYV5cacIG5UlB4BiOyHOCgUypPACDisX3VMcBvrvnE/rI9UTFSu83cAaCrDXbKgz5ZyupGNPwF8ggnumssx0k2lXTGtzHQLciGQ7YOzLK/f4CBzD58fiEjsHwXqmCeHevFDQr/4oTCwvcxLj8e2zCDprrjUkIu96oXFc7zmAr1VR7Mlq8ARuNdZvzA0N13umYLiqUlZM6B1E3HtPNtdfDxtKx15Nb1SjMsfx18UZ/yKtQgEFKT96pYbRByM2t1B3lwgzysKiYsVxQyV66mDBp1EaBD8OGnRXjtfAX1BJIdB7LFRKtam0k5ZWtkDnBuflLFJHQwHcRE1vriKCgLTytsp5tZuNTK5oxWubLV/1DiTAeJyQIU0R8XSDHlrwIxN+7Ll4Z7CcqkqMHAilNwGykBb//X+qFd2AtAv8qn+/vk1Nn5OocUCGyAq6/8gxo30qLzXhi5Du8sB9lCV2bux5c8lfdYzVO7UvtSUv/CeS6X6RJ4LDLj5dzvY4+25jvG/RlYPXNqiuLB3AxiZ6ggcoKT3chIKp3AsU8zlChrrYpZaYZpl6ZanRZb3kmyiIgdkI/ZWxNG4bQikrYNmDoKcTEqgp4GfxhZdGf12Q34RXYgHCc1gkLrlMayZVBW3D/63zexmkLg6GzGl/r3EtAmyDKcRV281u8EqSRBVKwekUJ+NALrQlPc+QNBEIx7Mk/pmUkxgCqCW/BUl4WkqxNrN8yq27J7lOrre6ldJzA24vat1mMfcLLUWcS3oIy6mDq22DwAnrmsj8p5CmeslnWKhxIR5M9fVEe/NLWFuJHFsFC1G5wQBBILvD8HQHOKSZdOgHGeMp8gFpRUFHsmlByZjv7LFCPAvCGOSHjCoaZLrzPTTwBEwX48zW3IFxQMedA2oxT45zl+zIzdIhPp8RuzARSxOD0A9sW5q4sZ1e6EnCrRIZwdwWf9ZrFFoqJfzittfaLxstcagMq2SfaWURsrR/1tCf3yJ7noo4KeYxI/vmCYaaAEtq4lmndy+En4V6LdY9+rQ5C/W14Uwow6bdoUjx/OZW2/Psojhqf00qD27RQHjBG9/ySO4nCpbDiDE90PK6BNC1Oq7lUTI+LT/kPC5Chx42hTjt0R8FH82QDpSkA6/a5T6XVVEs8XqCB5fP3bnUwv1xOiSJHR88byQdWr2LlOYx4hxXtS+RzWL7iM9uoiLXjkPGAE="
+            }
+          ],
+          "tool_calls": [
+            {
+              "id": "toolu_01BtzQnN45cdX7k8e2QvL6y7",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "sql-safety"
+              }
+            },
+            {
+              "id": "toolu_01NXvjYyoYvgfVwGAiBDXoN1",
+              "name": "activate_skill",
+              "arguments": {
+                "name": "go-errors"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": [
+            {
+              "type": "text",
+              "text": "\"\\u003cskill_content name=\\\"sql-safety\\\"\\u003e\\n# SQL safety\\n\\nFlag each of these on lines the diff adds:\\n\\n1. **Query built from input.** A query string assembled with `+`,\\n   `fmt.Sprintf`, or string interpolation from a value that comes from a\\n   request, a file or a user. Severity: high. Suggest a placeholder (`$1`\\n   or `?`) and passing the value as an argument.\\n2. **Rows not closed.** `db.Query` without `defer rows.Close()` right after\\n   its error check. Severity: medium.\\n3. **Unchecked iteration error.** A `for rows.Next()` loop not followed by\\n   a `rows.Err()` check. Severity: low.\\n\\nIdentifiers (table and column names) cannot be placeholders. When a query\\nneeds one, it must come from a fixed allowlist; see\\n`references/identifiers.md` for the pattern.\\n\\nOther files in this skill, by path relative to its directory. Read one with read_skill_file only when the instructions call for it.\\n\\u003cskill_resources\\u003e\\n\\u003cfile\\u003ereferences/identifiers.md\\u003c/file\\u003e\\n\\u003c/skill_resources\\u003e\\n\\u003c/skill_content\\u003e\""
+            }
+          ],
+          "tool_call_id": "toolu_01BtzQnN45cdX7k8e2QvL6y7"
+        },
+        {
+          "role": "tool",
+          "content": [
+            {
+              "type": "text",
+              "text": "\"\\u003cskill_content name=\\\"go-errors\\\"\\u003e\\n# Go error handling\\n\\nFlag each of these on lines the diff adds:\\n\\n1. **Ignored error.** A call whose error is assigned to `_` or not assigned\\n   at all, when the error changes what the code should do next: a failed\\n   write, close, commit, decode or parse. Severity: medium; high when data\\n   can be lost (a write or commit).\\n2. **Error dropped on return.** `return nil` (or a zero value) in a branch\\n   where `err != nil`. Severity: high.\\n3. **Context lost.** `return err` from a function that does several things,\\n   where the caller cannot tell which failed. Suggest\\n   `fmt.Errorf(\\\"doing x: %w\\\", err)`. Severity: low.\\n4. **Panic on input.** `panic` or `log.Fatal` in library code for an error\\n   the caller could handle. Severity: medium.\\n\\nDo not flag `_ =` on calls documented never to fail, such as\\n`(*bytes.Buffer).Write` or `(*strings.Builder).WriteString`.\\n\\u003c/skill_content\\u003e\""
+            }
+          ],
+          "tool_call_id": "toolu_01NXvjYyoYvgfVwGAiBDXoN1"
+        }
+      ],
+      "tools": [
+        {
+          "name": "activate_skill",
+          "description": "Load a skill's instructions. Call it when a task matches one of the available skills, before starting the task.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "read_skill_file",
+          "description": "Read a file bundled with a skill, such as a reference document or a template, by its path relative to the skill's directory.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name.",
+                "enum": [
+                  "concurrency",
+                  "go-errors",
+                  "sql-safety"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Path relative to the skill's directory, for example references/REFERENCE.md."
+              }
+            },
+            "required": [
+              "name",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "tool_choice": "auto",
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "signature": "CAQSqwYKEAgUGAI4AUIIdGhpbmtpbmcSDJjfsgEB9a7+jnZBihoMCfPHTbByEnMeHv2GIjC6G5W6EVUZ8HqdOSMDqgn14FHjFJdQk6Het0+SGynrRy+zGZYu4XXqRmhoc6GXz10qyAWP/LWvw51dUyjwTpQyOAqxuiHT970PXi8dfFbFh0Exv6wFyTrvxtIr4t06xmjwvawCuzG4EceWtpK81cKtc6KU2g/VznjWupFBlk77pUvvlj/Bzjc5kj/WmCQYgPoNr8LRACfgdDzKGLogpcSb+El3nDes0B7VF+/IhK94lCc2bSxdR9bFL6AptW+j3ozom+RxNP0PDvBy4ekwxqNdpUZQtWGYvmEVlvjH8Z+qvjPnB0tiTqTURu/+/Sd/Re1AHk+wKogsnh8StfToTXd/mYPcZ9nWBo9ict/Cje8pWkMt9TgNxZBau5US7xgjRBYPObnxo4Ov1eVpuoVra4J+okGKHC48YMgbCF5zazeXJFRbYmlRe6ksMFNe/75k1KVP03pgVY6eIxazanratmzv4ycyrEY2bsVNeN/AvBQ79wZWHLLq3eAlzMoSku9xkP0e4S4Xn+ZssnoofJO0QnU785BeDyIxT0CKnQVLnJZxBscSH4nq6/Ay+GJd7QGLC28UPmdN1QBkUFcOgiSkFuQZm3kC1njvnmtAchI6s545gPvO22Qe9RmYTt8pGx2WjBBb0u4o7yrC3Pt2dKCrQHtAoI04CNcNpn+YLYaXhbYyMhSXQyZ4fNixpDmTq/kR30SpwOnlksXWT4JWYl0FB2TuO4WOhOJ9y9mwnzfAgkx6p6LhvEv808bKo/BO27zGXExrZj22Cr8BCUwDZArwtWmL+hMsZrdiG9p5PjA4NBUCLZpwg/qUcOl2MASb5fhyIceWJzrAbl5xbzExU18ZMkmU8C1BaBiZUIR3sgKudj72Hu3eEddsHX4rYEmQJqOoWUW8WWunVsvxA+YMhWNOCjczI+8OyxbsZju90Aigce2GmRYvZvs4DMdiFYRC/ezMPmvWwUiLy/wXTVCrHlQVurQKmSOZpUtFKm21MlZdE+EMq0kyMGxEKWDinG1EGAE="
+            },
+            {
+              "type": "text",
+              "text": "{\"summary\": \"The diff adds a `CountActive` method that uses a parameterized query, closes resources correctly through `QueryRowContext`/`Scan`, and wraps its error with `%w`. I found no problems on the added lines.\", \"findings\": []}"
+            }
+          ]
+        },
+        "StopReason": "end_turn",
+        "Usage": {
+          "input_tokens": 2746,
+          "output_tokens": 130
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "prompt": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "You are an evaluation judge. Read the candidate answer and rate it on a 0..100 scale where:\n  100 = perfect, exactly matches what's expected\n   50 = partially correct, on-topic but flawed\n    0 = irrelevant or wrong\nRespond with ONLY a single integer between 0 and 100. No prose. No punctuation. No code fences.\n\nEvaluation criteria:\nThe candidate is a code review of the diff in the input, as JSON findings.\nScore 90 to 100 when it flags the problem the reference describes, at the line the reference names, explains why it matters, and suggests a fix. For a reference that says the diff has no problems, score 90 to 100 only for a review with no findings.\nLower the score for each finding that is wrong. Score below 50 when the review misses the reference's problem.\nYou are grading the review, not writing one: reply with the score only."
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "INPUT:\ndiff --git a/store/users.go b/store/users.go\n--- a/store/users.go\n+++ b/store/users.go\n@@ -4,6 +4,7 @@\n \t\"context\"\n \t\"database/sql\"\n \t\"fmt\"\n+\t\"time\"\n )\n \n // Store reads and writes users.\n@@ -29,6 +30,16 @@\n \treturn \u0026u, nil\n }\n \n+// CountActive returns how many users logged in since t.\n+func (s *Store) CountActive(ctx context.Context, since time.Time) (int, error) {\n+\tvar n int\n+\terr := s.db.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE last_login \u003e= $1`, since).Scan(\u0026n)\n+\tif err != nil {\n+\t\treturn 0, fmt.Errorf(\"count active users: %w\", err)\n+\t}\n+\treturn n, nil\n+}\n+\n // DeleteUser removes a user.\n func (s *Store) DeleteUser(ctx context.Context, id int64) error {\n \t_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id)\n\n\nEXPECTED REFERENCE:\nNo problems: the new query uses a placeholder, and its error is wrapped and returned.\n\nCANDIDATE ANSWER:\n{\n  \"summary\": \"The diff adds a `CountActive` method that uses a parameterized query, closes resources correctly through `QueryRowContext`/`Scan`, and wraps its error with `%w`. I found no problems on the added lines.\",\n  \"findings\": []\n}"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "Message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "90"
+            }
+          ]
+        },
+        "StopReason": "end_turn",
+        "Usage": {
+          "input_tokens": 826,
+          "output_tokens": 3
+        },
+        "Model": "claude-haiku-5-5",
+        "ID": "",
+        "ProviderRaw": null
+      }
+    }
+  ]
+}

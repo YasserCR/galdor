@@ -690,3 +690,101 @@ func TestStream_SurfacesReasoning(t *testing.T) {
 		t.Errorf("reasoning part wrong: %+v", stopMsg.Content)
 	}
 }
+
+// TestStream_KeepsEachThinkingBlock verifies interleaved thinking blocks
+// stay separate parts with their own signatures (the API verifies each one
+// on the next turn), that a signed block with empty text is kept, and that
+// a redacted_thinking block survives — all in wire order.
+func TestStream_KeepsEachThinkingBlock(t *testing.T) {
+	t.Parallel()
+	body := strings.Join([]string{
+		"event: message_start",
+		`data: {"type":"message_start","message":{"id":"m","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":0}}}`,
+		"",
+		"event: content_block_start",
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"first"}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sigA"}}`,
+		"",
+		"event: content_block_stop",
+		`data: {"type":"content_block_stop","index":0}`,
+		"",
+		"event: content_block_start",
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"blob"}}`,
+		"",
+		"event: content_block_stop",
+		`data: {"type":"content_block_stop","index":1}`,
+		"",
+		"event: content_block_start",
+		`data: {"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"sigB"}}`,
+		"",
+		"event: content_block_stop",
+		`data: {"type":"content_block_stop","index":2}`,
+		"",
+		"event: content_block_start",
+		`data: {"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"answer"}}`,
+		"",
+		"event: message_delta",
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+		"",
+		"event: message_stop",
+		`data: {"type":"message_stop"}`,
+		"",
+		"",
+	}, "\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+
+	p := newTestProvider(t, srv)
+	resp, err := provider.CollectStream(context.Background(), mustStream(t, p, provider.Request{
+		Model:    "claude-opus-5-5",
+		Messages: []schema.Message{schema.UserMessage("hi")},
+	}))
+	if err != nil {
+		t.Fatalf("CollectStream: %v", err)
+	}
+	want := []schema.ContentPart{
+		{Type: schema.ContentTypeThinking, Text: "first", Signature: "sigA"},
+		{Type: schema.ContentTypeRedactedThinking, Signature: "blob"},
+		{Type: schema.ContentTypeThinking, Signature: "sigB"},
+		schema.TextPart("answer"),
+	}
+	if len(resp.Message.Content) != len(want) {
+		t.Fatalf("Content = %+v, want %d parts", resp.Message.Content, len(want))
+	}
+	for i, w := range want {
+		g := resp.Message.Content[i]
+		if g.Type != w.Type || g.Text != w.Text || g.Signature != w.Signature {
+			t.Errorf("part %d = %+v, want %+v", i, g, w)
+		}
+	}
+}
+
+// TestResponseFromWire_KeepsSignedEmptyThinking covers models that omit the
+// thinking text by default: the signed block must still be kept for the
+// next turn.
+func TestResponseFromWire_KeepsSignedEmptyThinking(t *testing.T) {
+	t.Parallel()
+	resp := responseFromWire(&messageResponse{Content: []wireContentBlock{
+		{Type: "thinking", Thinking: "", Signature: "sig"},
+		{Type: "thinking", Thinking: "", Signature: ""},
+		{Type: "text", Text: "hi"},
+	}}, nil)
+	if len(resp.Message.Content) != 2 || resp.Message.Content[0].Type != schema.ContentTypeThinking ||
+		resp.Message.Content[0].Signature != "sig" {
+		t.Errorf("Content = %+v, want the signed thinking block then the text", resp.Message.Content)
+	}
+}

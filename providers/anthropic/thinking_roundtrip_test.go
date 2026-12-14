@@ -1,6 +1,8 @@
 package anthropic
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/YasserCR/galdor/pkg/schema"
@@ -161,5 +163,50 @@ func TestAssistantMessageToWire_CacheControlIncludesToolUse(t *testing.T) {
 	// The earlier text block must NOT carry the breakpoint.
 	if wm.Content[0].CacheControl != nil {
 		t.Error("cache_control must not be on the text block before the tool calls")
+	}
+}
+
+// A signed thinking block with empty text, as models that omit their
+// reasoning return it, must go back with its "thinking" field: the API
+// rejects the block without it.
+func TestAssistantMessageToWire_EmptyThinkingKeepsField(t *testing.T) {
+	m := schema.Message{
+		Role: schema.RoleAssistant,
+		Content: []schema.ContentPart{
+			{Type: schema.ContentTypeThinking, Signature: "sig-omitted"},
+		},
+		ToolCalls: []schema.ToolCall{
+			{ID: "tu_1", Name: "weather", Arguments: []byte(`{"city":"Quito"}`)},
+		},
+	}
+	wm, err := assistantMessageToWire(m)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	raw, err := json.Marshal(wm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Content []map[string]any `json:"content"`
+	}
+	if uerr := json.Unmarshal(raw, &got); uerr != nil {
+		t.Fatal(uerr)
+	}
+	block := got.Content[0]
+	if text, ok := block["thinking"]; !ok || text != "" || block["signature"] != "sig-omitted" {
+		t.Errorf("thinking block = %v, want an empty \"thinking\" and the signature", block)
+	}
+	if strings.Count(string(raw), `"thinking":`) != 1 {
+		t.Errorf("thinking field sent more or less than once: %s", raw)
+	}
+
+	// Other block types still omit empty fields.
+	text, err := json.Marshal(wireContentBlock{Type: "text", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(text) != `{"type":"text","text":"hi"}` {
+		t.Errorf("text block = %s", text)
 	}
 }

@@ -70,7 +70,7 @@ func TestInstrumentProvider_GenerateHappyPath(t *testing.T) {
 		t.Fatalf("spans = %d", len(spans))
 	}
 	got := spans[0]
-	if got.Name != SpanProviderGenerate {
+	if got.Name != "chat req-m" {
 		t.Errorf("Name = %q", got.Name)
 	}
 	if got.Status.Code != codes.Unset {
@@ -111,11 +111,10 @@ func TestInstrumentProvider_CapturesToolsForReplay(t *testing.T) {
 	_ = tp.ForceFlush(context.Background())
 
 	attrs := exp.GetSpans()[0].Attributes
-	toolsJSON, _ := json.Marshal(req.Tools)
-	if !hasAttr(attrs, AttrGenAIRequestTools, string(toolsJSON)) {
+	if !hasAttr(attrs, AttrGenAIToolDefinitions, `[{"type":"function","name":"weather","description":"lookup","parameters":{"type":"object"}}]`) {
 		t.Errorf("span missing captured tools (regression of H12): %+v", attrs)
 	}
-	if !hasAttr(attrs, AttrGenAIRequestToolChoice, "auto") {
+	if !hasAttr(attrs, AttrGaldorToolChoice, "auto") {
 		t.Errorf("span missing captured tool_choice: %+v", attrs)
 	}
 }
@@ -281,14 +280,14 @@ func TestInstrumentProvider_CaptureContentOnGenerate(t *testing.T) {
 	if len(spans) != 1 {
 		t.Fatalf("spans = %d", len(spans))
 	}
-	prompt, ok := findAttr(spans[0].Attributes, AttrGenAIPrompt)
+	prompt, ok := findAttr(spans[0].Attributes, AttrGenAIInputMessages)
 	if !ok {
 		t.Fatalf("missing prompt attribute: %+v", spans[0].Attributes)
 	}
 	if !strings.Contains(prompt, "what is 2+3?") {
 		t.Errorf("prompt missing user message: %q", prompt)
 	}
-	completion, ok := findAttr(spans[0].Attributes, AttrGenAICompletion)
+	completion, ok := findAttr(spans[0].Attributes, AttrGenAIOutputMessages)
 	if !ok {
 		t.Fatalf("missing completion attribute")
 	}
@@ -309,10 +308,10 @@ func TestInstrumentProvider_CaptureContentOffByDefault(t *testing.T) {
 	})
 	_ = tp.ForceFlush(context.Background())
 	spans := exp.GetSpans()
-	if _, ok := findAttr(spans[0].Attributes, AttrGenAIPrompt); ok {
+	if _, ok := findAttr(spans[0].Attributes, AttrGenAIInputMessages); ok {
 		t.Error("prompt should NOT be captured by default")
 	}
-	if _, ok := findAttr(spans[0].Attributes, AttrGenAICompletion); ok {
+	if _, ok := findAttr(spans[0].Attributes, AttrGenAIOutputMessages); ok {
 		t.Error("completion should NOT be captured by default")
 	}
 }
@@ -350,11 +349,11 @@ func TestInstrumentProvider_CaptureContentOnStream(t *testing.T) {
 	if len(spans) != 1 {
 		t.Fatalf("spans = %d", len(spans))
 	}
-	prompt, ok := findAttr(spans[0].Attributes, AttrGenAIPrompt)
+	prompt, ok := findAttr(spans[0].Attributes, AttrGenAIInputMessages)
 	if !ok || !strings.Contains(prompt, "hi") {
 		t.Errorf("prompt = %q", prompt)
 	}
-	completion, ok := findAttr(spans[0].Attributes, AttrGenAICompletion)
+	completion, ok := findAttr(spans[0].Attributes, AttrGenAIOutputMessages)
 	if !ok || !strings.Contains(completion, "hello world") {
 		t.Errorf("completion = %q", completion)
 	}

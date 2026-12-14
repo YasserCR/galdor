@@ -86,12 +86,12 @@ func LoadFromStore(ctx context.Context, dbPath, runID string) (Recording, error)
 	for _, sp := range spans {
 		// Streaming calls carry the same captured prompt/completion as
 		// non-streaming ones; include both so a streamed run is replayable.
-		if sp.Name == observability.SpanProviderGenerate || sp.Name == observability.SpanProviderStream {
+		if observability.OperationOf(sp.Name, sp.Attributes) == observability.OperationChat {
 			providerSpans = append(providerSpans, sp)
 		}
 	}
 	if len(providerSpans) == 0 {
-		return Recording{}, fmt.Errorf("replay: run %q has no provider.generate or provider.stream spans", runID)
+		return Recording{}, fmt.Errorf("replay: run %q has no provider (chat) spans", runID)
 	}
 	sort.SliceStable(providerSpans, func(i, j int) bool {
 		return providerSpans[i].StartTimeUnixNano < providerSpans[j].StartTimeUnixNano
@@ -120,51 +120,111 @@ func LoadFromStore(ctx context.Context, dbPath, runID string) (Recording, error)
 // completion attributes that replay needs.
 var ErrNoContent = errors.New("replay: span has no captured content (run with observability.WithCaptureContent(true))")
 
-// callFromSpan decodes one provider.generate span into a
+// callFromSpan decodes one provider span into a
 // RecordedCall. Returns ErrNoContent (wrapped) when the span lacks
-// the prompt / completion attributes.
+// the captured content.
 func callFromSpan(sp store.Span) (RecordedCall, error) {
-	promptRaw := stringAttr(sp.Attributes, observability.AttrGenAIPrompt)
-	completionRaw := stringAttr(sp.Attributes, observability.AttrGenAICompletion)
-	if promptRaw == "" || completionRaw == "" {
-		return RecordedCall{}, fmt.Errorf("%w: span %s", ErrNoContent, sp.SpanID)
-	}
-	var prompt []schema.Message
-	if err := json.Unmarshal([]byte(promptRaw), &prompt); err != nil {
-		return RecordedCall{}, fmt.Errorf("replay: decode prompt for span %s: %w", sp.SpanID, err)
-	}
-	var completion schema.Message
-	if err := json.Unmarshal([]byte(completionRaw), &completion); err != nil {
-		return RecordedCall{}, fmt.Errorf("replay: decode completion for span %s: %w", sp.SpanID, err)
+	content, err := recordedContent(sp)
+	if err != nil {
+		return RecordedCall{}, err
 	}
 	resp := &provider.Response{
-		Message:    completion,
-		StopReason: schema.StopReason(stringAttr(sp.Attributes, observability.AttrGenAIResponseFinish)),
+		Message:    content.completion,
+		StopReason: recordedStopReason(sp.Attributes),
 		Model:      stringAttr(sp.Attributes, observability.AttrGenAIResponseModel),
+		ID:         stringAttr(sp.Attributes, observability.AttrGenAIResponseID),
 		Usage: schema.Usage{
-			InputTokens:  intAttr(sp.Attributes, observability.AttrGenAIUsageInputTokens),
-			OutputTokens: intAttr(sp.Attributes, observability.AttrGenAIUsageOutputTokens),
+			InputTokens:         intAttr(sp.Attributes, observability.AttrGenAIUsageInputTokens),
+			OutputTokens:        intAttr(sp.Attributes, observability.AttrGenAIUsageOutputTokens),
+			CacheReadTokens:     intAttr(sp.Attributes, observability.AttrGenAIUsageCacheReadInputTokens),
+			CacheCreationTokens: intAttr(sp.Attributes, observability.AttrGenAIUsageCacheWriteInputTokens),
+			ReasoningTokens:     intAttr(sp.Attributes, observability.AttrGenAIUsageReasoningOutputTokens),
 		},
-	}
-	call := RecordedCall{
-		SpanID:   sp.SpanID,
-		Model:    stringAttr(sp.Attributes, observability.AttrGenAIRequestModel),
-		Prompt:   prompt,
-		Response: resp,
 	}
 	// Tools + tool_choice are folded into the fingerprint, so a fixture
 	// for a tool-using agent must carry them back or it can never match
 	// a live run. Absent attributes leave the zero values, which match a
 	// live request that advertised no tools.
-	if toolsRaw := stringAttr(sp.Attributes, observability.AttrGenAIRequestTools); toolsRaw != "" {
-		if err := json.Unmarshal([]byte(toolsRaw), &call.Tools); err != nil {
-			return RecordedCall{}, fmt.Errorf("replay: decode tools for span %s: %w", sp.SpanID, err)
+	return RecordedCall{
+		SpanID:     sp.SpanID,
+		Model:      stringAttr(sp.Attributes, observability.AttrGenAIRequestModel),
+		Prompt:     content.prompt,
+		Tools:      content.tools,
+		ToolChoice: content.toolChoice,
+		Response:   resp,
+	}, nil
+}
+
+// spanContent is the captured request and response of a provider span.
+type spanContent struct {
+	prompt     []schema.Message
+	completion schema.Message
+	tools      []schema.ToolDef
+	toolChoice provider.ToolChoice
+}
+
+// recordedContent reads the captured content of a provider span: the
+// semantic conventions' attributes, or the galdor attributes runs
+// recorded by earlier versions carry.
+func recordedContent(sp store.Span) (spanContent, error) {
+	in := stringAttr(sp.Attributes, observability.AttrGenAIInputMessages)
+	out := stringAttr(sp.Attributes, observability.AttrGenAIOutputMessages)
+	if in == "" || out == "" {
+		return legacyContent(sp)
+	}
+	var c spanContent
+	var err error
+	if c.prompt, err = observability.DecodeInputMessages(in); err != nil {
+		return spanContent{}, fmt.Errorf("replay: decode prompt for span %s: %w", sp.SpanID, err)
+	}
+	outputs, err := observability.DecodeOutputMessages(out)
+	if err != nil {
+		return spanContent{}, fmt.Errorf("replay: decode completion for span %s: %w", sp.SpanID, err)
+	}
+	if len(outputs) == 0 {
+		return spanContent{}, fmt.Errorf("%w: span %s", ErrNoContent, sp.SpanID)
+	}
+	c.completion = outputs[0]
+	if raw := stringAttr(sp.Attributes, observability.AttrGenAIToolDefinitions); raw != "" {
+		if c.tools, err = observability.DecodeToolDefinitions(raw); err != nil {
+			return spanContent{}, fmt.Errorf("replay: decode tools for span %s: %w", sp.SpanID, err)
 		}
 	}
-	if tc := stringAttr(sp.Attributes, observability.AttrGenAIRequestToolChoice); tc != "" {
-		call.ToolChoice = provider.ToolChoice(tc)
+	c.toolChoice = provider.ToolChoice(stringAttr(sp.Attributes, observability.AttrGaldorToolChoice))
+	return c, nil
+}
+
+// Attributes written by galdor before it followed the GenAI semantic
+// conventions.
+const (
+	legacyAttrPrompt     = "gen_ai.prompt"
+	legacyAttrCompletion = "gen_ai.completion"
+	legacyAttrTools      = "gen_ai.request.tools"
+	legacyAttrToolChoice = "gen_ai.request.tool_choice"
+)
+
+// legacyContent reads the content attributes of runs recorded before
+// galdor followed the semantic conventions.
+func legacyContent(sp store.Span) (spanContent, error) {
+	promptRaw := stringAttr(sp.Attributes, legacyAttrPrompt)
+	completionRaw := stringAttr(sp.Attributes, legacyAttrCompletion)
+	if promptRaw == "" || completionRaw == "" {
+		return spanContent{}, fmt.Errorf("%w: span %s", ErrNoContent, sp.SpanID)
 	}
-	return call, nil
+	var c spanContent
+	if err := json.Unmarshal([]byte(promptRaw), &c.prompt); err != nil {
+		return spanContent{}, fmt.Errorf("replay: decode prompt for span %s: %w", sp.SpanID, err)
+	}
+	if err := json.Unmarshal([]byte(completionRaw), &c.completion); err != nil {
+		return spanContent{}, fmt.Errorf("replay: decode completion for span %s: %w", sp.SpanID, err)
+	}
+	if toolsRaw := stringAttr(sp.Attributes, legacyAttrTools); toolsRaw != "" {
+		if err := json.Unmarshal([]byte(toolsRaw), &c.tools); err != nil {
+			return spanContent{}, fmt.Errorf("replay: decode tools for span %s: %w", sp.SpanID, err)
+		}
+	}
+	c.toolChoice = provider.ToolChoice(stringAttr(sp.Attributes, legacyAttrToolChoice))
+	return c, nil
 }
 
 // stringAttr safely fetches a string attribute by key. Returns ""
@@ -194,4 +254,14 @@ func intAttr(attrs map[string]any, key string) int {
 		return int(n)
 	}
 	return 0
+}
+
+// recordedStopReason reads galdor's stop reason from a span. Recordings
+// made before galdor.response.stop_reason existed carry it as the string
+// value of gen_ai.response.finish_reasons.
+func recordedStopReason(attrs map[string]any) schema.StopReason {
+	if v := stringAttr(attrs, observability.AttrGaldorStopReason); v != "" {
+		return schema.StopReason(v)
+	}
+	return schema.StopReason(stringAttr(attrs, observability.AttrGenAIResponseFinish))
 }

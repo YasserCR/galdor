@@ -6,16 +6,18 @@ import (
 )
 
 // seedMetricsDB inserts a small but varied set of spans so the
-// stats tests have something predictable to assert on.
+// stats tests have something predictable to assert on. Span a1 has the
+// shape galdor recorded before it followed the GenAI semantic
+// conventions; the rest have the current one.
 func seedMetricsDB(t *testing.T, s *Store) {
 	t.Helper()
 	spans := []Span{
 		// Root run span (no provider).
 		{
-			SpanID: "r1", TraceID: "t1", Name: "galdor.graph.run",
+			SpanID: "r1", TraceID: "t1", Name: "invoke_workflow",
 			StartTimeUnixNano: 0, EndTimeUnixNano: 1000,
 			StatusCode: "ok", RunID: "run-A",
-			Attributes: map[string]any{"galdor.run.id": "run-A"},
+			Attributes: map[string]any{"galdor.run.id": "run-A", "gen_ai.operation.name": "invoke_workflow"},
 		},
 		// Two anthropic provider spans, fast.
 		{
@@ -32,11 +34,12 @@ func seedMetricsDB(t *testing.T, s *Store) {
 		},
 		{
 			SpanID: "a2", TraceID: "t1", ParentSpanID: "r1",
-			Name:              "galdor.provider.generate",
+			Name:              "chat claude-haiku-4-5",
 			StartTimeUnixNano: 120, EndTimeUnixNano: 220,
 			StatusCode: "ok",
 			Attributes: map[string]any{
-				"galdor.provider.name":       "anthropic",
+				"gen_ai.operation.name":      "chat",
+				"gen_ai.provider.name":       "anthropic",
 				"gen_ai.request.model":       "claude-haiku-4-5",
 				"gen_ai.usage.input_tokens":  50,
 				"gen_ai.usage.output_tokens": 12,
@@ -45,21 +48,23 @@ func seedMetricsDB(t *testing.T, s *Store) {
 		// One openai span with longer latency + error.
 		{
 			SpanID: "o1", TraceID: "t1", ParentSpanID: "r1",
-			Name:              "galdor.provider.generate",
+			Name:              "chat gpt-4.1-mini",
 			StartTimeUnixNano: 250, EndTimeUnixNano: 1250,
 			StatusCode: "error", StatusMessage: "rate limited",
 			Attributes: map[string]any{
-				"galdor.provider.name": "openai",
-				"gen_ai.request.model": "gpt-4o-mini",
+				"gen_ai.operation.name": "chat",
+				"gen_ai.provider.name":  "openai",
+				"gen_ai.request.model":  "gpt-4.1-mini",
+				"error.type":            "rate_limited",
 			},
 		},
 		// A tool span (excluded from provider rollups).
 		{
 			SpanID: "tool1", TraceID: "t1", ParentSpanID: "r1",
-			Name:              "galdor.tool.execute",
+			Name:              "execute_tool math",
 			StartTimeUnixNano: 200, EndTimeUnixNano: 240,
 			StatusCode: "ok",
-			Attributes: map[string]any{"gen_ai.tool.name": "math"},
+			Attributes: map[string]any{"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "math"},
 		},
 	}
 	if err := s.InsertSpans(context.Background(), spans); err != nil {
@@ -133,7 +138,7 @@ func TestStatsByModel(t *testing.T) {
 		t.Fatalf("rows = %d", len(rows))
 	}
 	keys := map[string]bool{rows[0].Key: true, rows[1].Key: true}
-	if !keys["claude-haiku-4-5"] || !keys["gpt-4o-mini"] {
+	if !keys["claude-haiku-4-5"] || !keys["gpt-4.1-mini"] {
 		t.Errorf("keys = %+v", keys)
 	}
 }

@@ -3,6 +3,7 @@ package openai
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -31,7 +32,7 @@ func (p *Provider) normalizeHTTPError(resp *http.Response) error {
 	_ = json.Unmarshal(body, &er)
 	if er.Error.Message != "" {
 		apiErr.Message = er.Error.Message
-		if k := kindForType(er.Error.Type, string(er.Error.Code)); k != nil {
+		if k := kindForType(er.Error.Type, string(er.Error.Code)); k != nil && !downgrades(apiErr.Kind, k) {
 			apiErr.Kind = k
 		}
 	}
@@ -135,23 +136,21 @@ func kindForStatus(code int) error {
 	}
 }
 
+// downgrades reports whether replacing the status-derived kind with the
+// body-derived one would lose information: a 401/403 or 429 stays an auth
+// or rate-limit error even when the body carries the generic
+// "invalid_request_error" type, which OpenAI sends for a bad API key.
+func downgrades(fromStatus, fromBody error) bool {
+	return errors.Is(fromBody, provider.ErrInvalidRequest) &&
+		(errors.Is(fromStatus, provider.ErrAuth) || errors.Is(fromStatus, provider.ErrRateLimited))
+}
+
 // kindForType classifies by OpenAI's error.type and error.code fields when
 // the bare status code is ambiguous (some OpenAI-compatible providers
-// reuse 400 for context-window errors, for instance).
+// reuse 400 for context-window errors, for instance). The specific code is
+// checked before the type: OpenAI reports a bad API key as type
+// "invalid_request_error" with code "invalid_api_key".
 func kindForType(t, code string) error {
-	switch t {
-	case "invalid_request_error":
-		if code == "context_length_exceeded" {
-			return provider.ErrContextWindow
-		}
-		return provider.ErrInvalidRequest
-	case "authentication_error", "permission_error":
-		return provider.ErrAuth
-	case "rate_limit_error", "tokens_exceeded":
-		return provider.ErrRateLimited
-	case "server_error", "internal_server_error":
-		return provider.ErrServer
-	}
 	switch code {
 	case "context_length_exceeded":
 		return provider.ErrContextWindow
@@ -159,6 +158,16 @@ func kindForType(t, code string) error {
 		return provider.ErrRateLimited
 	case "invalid_api_key":
 		return provider.ErrAuth
+	}
+	switch t {
+	case "invalid_request_error":
+		return provider.ErrInvalidRequest
+	case "authentication_error", "permission_error":
+		return provider.ErrAuth
+	case "rate_limit_error", "tokens_exceeded":
+		return provider.ErrRateLimited
+	case "server_error", "internal_server_error":
+		return provider.ErrServer
 	}
 	return nil
 }

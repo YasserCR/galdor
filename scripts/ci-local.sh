@@ -8,13 +8,13 @@
 # `go test` with whatever is on PATH proves nothing about the pipeline.
 set -uo pipefail
 
-export GOTOOLCHAIN=go1.25.13
+export GOTOOLCHAIN=go1.26.12
 CFG="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.golangci.yml"
 ROOT="$(dirname "$CFG")"
 cd "$ROOT" || exit 1
 
-TIDY_MODULES=". providers/anthropic providers/bedrock providers/google providers/openai providerset memory/sqlite memory/pgvector memory/qdrant memory/okf examples"
-LINT_MODULES=". cmd/galdor providers/anthropic providers/bedrock providers/google providers/openai providerset memory/sqlite memory/pgvector memory/qdrant memory/okf"
+TIDY_MODULES=". providers/anthropic providers/bedrock providers/google providers/openai providerset memory/sqlite memory/pgvector memory/qdrant memory/okf memory/s3vectors temporalagent examples"
+LINT_MODULES=". cmd/galdor providers/anthropic providers/bedrock providers/google providers/openai providerset memory/sqlite memory/pgvector memory/qdrant memory/okf memory/s3vectors temporalagent"
 
 failed=0
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
@@ -51,23 +51,30 @@ step "build (workspace)";  go build ./...; check $? build
 step "vet (workspace)";    go vet ./...;   check $? vet
 step "test -race (workspace)"; go test -race ./...; check $? test
 
-step "golangci-lint (each module)"
-for mod in $LINT_MODULES; do
-  printf '%-24s' "$mod"
-  ( cd "$mod" && golangci-lint run --config="$CFG" ./... ) || failed=1
-done
-
-# gosec and govulncheck run at the versions ci.yml pins, built with the
-# pinned Go, rather than whatever binary is on PATH: a stale local binary
-# once reported green while the pipeline could not even install the tool.
+# golangci-lint, gosec and govulncheck run at the versions ci.yml pins,
+# built with the pinned Go, rather than whatever binary is on PATH: a stale
+# local binary once reported green while the pipeline could not even
+# install the tool.
 pin() { sed -n "s/^  $1: *//p" .github/workflows/ci.yml; }
+GOLANGCI_LINT="github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(pin GOLANGCI_LINT_VERSION)"
 GOSEC="github.com/securego/gosec/v2/cmd/gosec@$(pin GOSEC_VERSION)"
 GOVULNCHECK="golang.org/x/vuln/cmd/govulncheck@$(pin GOVULNCHECK_VERSION)"
 
+step "golangci-lint $GOLANGCI_LINT (each module)"
+for mod in $LINT_MODULES; do
+  printf '%-24s' "$mod"
+  ( cd "$mod" && go run "$GOLANGCI_LINT" run --config="$CFG" ./... ) || failed=1
+done
+
 step "gosec $GOSEC"
-for mod in $LINT_MODULES; do ( cd "$mod" && go run "$GOSEC" -quiet ./... ) || failed=1; done
+# debug/ is a gitignored local scratch area, absent from CI's clean checkout.
+for mod in $LINT_MODULES; do ( cd "$mod" && go run "$GOSEC" -quiet -exclude-dir=debug ./... ) || failed=1; done
 step "govulncheck $GOVULNCHECK"
-for mod in $LINT_MODULES; do ( cd "$mod" && go run "$GOVULNCHECK" ./... >/dev/null ) || failed=1; done
+for mod in $LINT_MODULES; do
+  if ! out="$(cd "$mod" && go run "$GOVULNCHECK" ./... 2>&1)"; then
+    echo "FAILED: govulncheck $mod"; echo "$out"; failed=1
+  fi
+done
 
 printf '\n'
 if [ "$failed" -eq 0 ]; then echo "green"; else echo "RED"; fi

@@ -34,7 +34,7 @@ func main() {
 
     maxTokens := 256
     resp, err := p.Generate(context.Background(), provider.Request{
-        Model:     "gemini-2.5-flash",
+        Model:     "gemini-3.8-flash",
         MaxTokens: &maxTokens,
         Messages: []schema.Message{
             schema.SystemMessage("Reply briefly."),
@@ -58,7 +58,10 @@ func main() {
   tool results as `functionResponse` parts on a `user`-role content.
 - Vision via `inlineData` blobs (base64 + MIME type).
 - `generationConfig` for `temperature`, `topP`, `maxOutputTokens`,
-  `stopSequences`, `responseMimeType` and `responseSchema`.
+  `stopSequences`, `responseMimeType` and `responseJsonSchema`.
+- Tool and response schemas are sent as JSON Schema
+  (`parametersJsonSchema`, `responseJsonSchema`), so schemas galdor
+  derives from Go structs, with `additionalProperties`, are accepted.
 - Error normalization: HTTP status code + canonical `status` field +
   `details[].reason` promotion (so 400 with
   `reason: "API_KEY_INVALID"` correctly maps to `provider.ErrAuth`
@@ -66,6 +69,12 @@ func main() {
 - Thinking-model awareness: parts marked `thought: true` are excluded
   from `Message.Content`, but `thoughtsTokenCount` is still added to
   `Usage.OutputTokens` so cost tracking stays accurate.
+- `Request.Reasoning` turns on thought summaries (returned as thinking
+  parts). `Reasoning.Effort` is sent as `thinkingLevel` (`low`, `medium`,
+  `high`, `xhigh` on the models that accept it), the control for Gemini 3
+  and later; without an effort, `Reasoning.Budget` is sent as
+  `thinkingBudget`, the Gemini 2.5 control. When both are set, `Effort`
+  wins. Thinking tokens count against `MaxTokens`, so leave room for them.
 
 ## What it does not cover yet
 
@@ -111,11 +120,13 @@ export GOOGLE_API_KEY=AIza...
 go test -tags=integration -race ./...
 ```
 
-The integration suite uses minimal prompts and caps `MaxTokens` at 32,
+The integration suite uses minimal prompts and caps `MaxTokens` at 512
+(Gemini 3.x flash models spend part of it thinking before they answer),
 keeping the cost of a full run effectively zero on the AI Studio free
-tier. It exercises `gemini-2.5-flash` and `gemini-2.5-flash-lite` on
-basic generation plus a streaming test on Flash plus an auth-failure
-test.
+tier. It exercises `gemini-3.8-flash` and `gemini-3.5-flash-lite` on
+basic generation, plus a streaming test on Flash, an auth-failure
+test, a thinking-level test, and a two-turn tool round trip on
+Flash-Lite with a struct-style schema.
 
 ## Configuration knobs
 

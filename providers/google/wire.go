@@ -79,10 +79,14 @@ type wireTool struct {
 	FunctionDeclarations []wireFuncDecl `json:"functionDeclarations,omitempty"`
 }
 
+// wireFuncDecl declares a function tool. The parameters go in
+// parametersJsonSchema, which takes JSON Schema as is; the older
+// "parameters" field takes only an OpenAPI subset and rejects keywords
+// such as additionalProperties.
 type wireFuncDecl struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Name                 string          `json:"name"`
+	Description          string          `json:"description,omitempty"`
+	ParametersJSONSchema json.RawMessage `json:"parametersJsonSchema,omitempty"`
 }
 
 type wireToolConfig struct {
@@ -101,16 +105,19 @@ type wireGenerationCfg struct {
 	MaxOutputTokens  *int             `json:"maxOutputTokens,omitempty"`
 	StopSequences    []string         `json:"stopSequences,omitempty"`
 	ResponseMIMEType string           `json:"responseMimeType,omitempty"`
-	ResponseSchema   json.RawMessage  `json:"responseSchema,omitempty"`
+	ResponseSchema   json.RawMessage  `json:"responseJsonSchema,omitempty"` // JSON Schema as is; "responseSchema" takes only an OpenAPI subset
 	ThinkingConfig   *wireThinkingCfg `json:"thinkingConfig,omitempty"`
 }
 
-// wireThinkingCfg controls Gemini 2.5 thinking. IncludeThoughts asks
-// the model to return its thought summaries; ThinkingBudget caps the
-// reasoning tokens (omitted = the model's dynamic default).
+// wireThinkingCfg controls thinking. IncludeThoughts asks the model to
+// return its thought summaries; ThinkingLevel ("low", "medium", "high",
+// ...) sets the depth on Gemini 3 and later; ThinkingBudget caps the
+// reasoning tokens, the Gemini 2.5 control (omitted = the model's dynamic
+// default).
 type wireThinkingCfg struct {
-	IncludeThoughts bool `json:"includeThoughts,omitempty"`
-	ThinkingBudget  *int `json:"thinkingBudget,omitempty"`
+	IncludeThoughts bool   `json:"includeThoughts,omitempty"`
+	ThinkingLevel   string `json:"thinkingLevel,omitempty"`
+	ThinkingBudget  *int   `json:"thinkingBudget,omitempty"`
 }
 
 type wireSafety struct {
@@ -127,6 +134,7 @@ type generateResponse struct {
 	Candidates     []wireCandidate     `json:"candidates"`
 	UsageMetadata  wireUsage           `json:"usageMetadata"`
 	ModelVersion   string              `json:"modelVersion"`
+	ResponseID     string              `json:"responseId,omitempty"`
 	PromptFeedback *wirePromptFeedback `json:"promptFeedback,omitempty"`
 	Error          *wireErrorBody      `json:"error,omitempty"`
 }

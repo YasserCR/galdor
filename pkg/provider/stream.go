@@ -85,6 +85,11 @@ type Event struct {
 
 	// Model is set on EventMessageStart.
 	Model string
+
+	// ResponseID is the provider's identifier for the response, set on
+	// EventMessageStart or EventMessageStop by adapters whose provider
+	// sends one.
+	ResponseID string
 }
 
 // ToolCallDelta is the streaming counterpart of schema.ToolCall: each delta
@@ -123,6 +128,7 @@ func CollectStream(ctx context.Context, r StreamReader) (*Response, error) {
 		stopReason schema.StopReason
 		usage      schema.Usage
 		model      string
+		id         string
 		thinking   []schema.ContentPart
 	)
 
@@ -139,6 +145,9 @@ func CollectStream(ctx context.Context, r StreamReader) (*Response, error) {
 		case EventMessageStart:
 			if ev.Model != "" {
 				model = ev.Model
+			}
+			if ev.ResponseID != "" {
+				id = ev.ResponseID
 			}
 			if ev.Usage != (schema.Usage{}) {
 				usage = ev.Usage
@@ -173,6 +182,9 @@ func CollectStream(ctx context.Context, r StreamReader) (*Response, error) {
 			if ev.Model != "" {
 				model = ev.Model
 			}
+			if ev.ResponseID != "" {
+				id = ev.ResponseID
+			}
 			// Streamed reasoning rides the terminal Message as thinking
 			// part(s) carrying the signature; the content deltas carry
 			// only the answer text. Preserve them so CollectStream — the
@@ -181,7 +193,7 @@ func CollectStream(ctx context.Context, r StreamReader) (*Response, error) {
 			// capability).
 			if ev.Message != nil {
 				for _, part := range ev.Message.Content {
-					if part.Type == schema.ContentTypeThinking {
+					if part.Type == schema.ContentTypeThinking || part.Type == schema.ContentTypeRedactedThinking {
 						thinking = append(thinking, part)
 					}
 				}
@@ -211,6 +223,7 @@ func CollectStream(ctx context.Context, r StreamReader) (*Response, error) {
 		StopReason: stopReason,
 		Usage:      usage,
 		Model:      model,
+		ID:         id,
 	}, nil
 }
 

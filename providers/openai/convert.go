@@ -299,6 +299,7 @@ func responseFromWire(name string, r *chatResponse, raw []byte) (*provider.Respo
 		StopReason:  stopReason,
 		Usage:       usageFromWire(r.Usage),
 		Model:       r.Model,
+		ID:          r.ID,
 		ProviderRaw: raw,
 	}, nil
 }
@@ -335,6 +336,9 @@ func usageFromWire(u wireUsage) schema.Usage {
 	}
 	if u.PromptTokensDetails != nil {
 		out.CacheReadTokens = u.PromptTokensDetails.CachedTokens
+	}
+	if u.CompletionTokensDetails != nil {
+		out.ReasoningTokens = u.CompletionTokensDetails.ReasoningTokens
 	}
 	return out
 }

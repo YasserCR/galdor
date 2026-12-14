@@ -27,7 +27,9 @@
 //     HashingEmbedder) into a vector store, and a memory.HybridRetriever
 //     fuses the BM25 and dense rankings with RRF (k=60).
 //  4. The retrieved concepts are formatted into the system prompt of a
-//     scripted provider, which "answers" from that context.
+//     scripted provider, which "answers" from that context. Each hit shows
+//     its status and trust tier, read from the concept's OKF v0.3
+//     lifecycle and verification frontmatter.
 //
 // The HashingEmbedder is a lexical stand-in — swap it for a real
 // provider-backed Embedder (providers/openai.NewEmbedder, providers/
@@ -101,8 +103,9 @@ func run(ctx context.Context, mode string, k int, question string) error {
 	fmt.Printf("Loaded %d concepts. Mode: %s.\n\nQuestion: %s\n\nTop %d concepts:\n",
 		len(docs), mode, question, len(hits))
 	for i, h := range hits {
-		fmt.Printf("  %d. [%s] (%s) score=%.4f\n     %s\n",
-			i+1, h.Chunk.Metadata[okf.MetaConceptID], h.Chunk.Metadata[okf.MetaType],
+		m := h.Chunk.Metadata
+		fmt.Printf("  %d. [%s] (%s, %s, %s) score=%.4f\n     %s\n",
+			i+1, m[okf.MetaConceptID], m[okf.MetaType], m[okf.MetaStatus], m[okf.MetaTrust],
 			h.Score, snippet(h.Chunk.Text, 110))
 	}
 	fmt.Println()

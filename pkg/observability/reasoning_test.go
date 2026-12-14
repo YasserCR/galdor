@@ -27,7 +27,8 @@ var reasoningResp = provider.Response{
 }
 
 // TestInstrumentProvider_CapturesReasoning verifies the thinking parts
-// land on gen_ai.reasoning when WithCaptureReasoning is on.
+// land on gen_ai.output.messages, as reasoning parts, when
+// WithCaptureReasoning is on.
 func TestInstrumentProvider_CapturesReasoning(t *testing.T) {
 	t.Parallel()
 	exp, tp := newRecorder(t)
@@ -43,13 +44,13 @@ func TestInstrumentProvider_CapturesReasoning(t *testing.T) {
 	if len(spans) != 1 {
 		t.Fatalf("spans = %d", len(spans))
 	}
-	got, ok := findAttr(spans[0].Attributes, AttrGenAIReasoning)
+	got, ok := findAttr(spans[0].Attributes, AttrGenAIOutputMessages)
 	if !ok {
-		t.Fatalf("gen_ai.reasoning absent: %+v", spans[0].Attributes)
+		t.Fatalf("gen_ai.output.messages absent: %+v", spans[0].Attributes)
 	}
-	want := `["first I considered X, then Y"]`
+	want := `[{"role":"assistant","parts":[{"type":"reasoning","content":"first I considered X, then Y"}]}]`
 	if got != want {
-		t.Errorf("gen_ai.reasoning = %q, want %q", got, want)
+		t.Errorf("gen_ai.output.messages = %s, want %s", got, want)
 	}
 }
 
@@ -71,8 +72,8 @@ func TestInstrumentProvider_ReasoningOptIn(t *testing.T) {
 	if len(spans) != 1 {
 		t.Fatalf("spans = %d", len(spans))
 	}
-	if _, ok := findAttr(spans[0].Attributes, AttrGenAIReasoning); ok {
-		t.Error("gen_ai.reasoning should be absent without WithCaptureReasoning")
+	if _, ok := findAttr(spans[0].Attributes, AttrGenAIOutputMessages); ok {
+		t.Error("gen_ai.output.messages should be absent without a capture option")
 	}
 }
 
@@ -90,18 +91,22 @@ func TestInstrumentProvider_ReasoningIndependentOfContent(t *testing.T) {
 	_ = tp.ForceFlush(context.Background())
 
 	attrs := exp.GetSpans()[0].Attributes
-	if _, ok := findAttr(attrs, AttrGenAIReasoning); !ok {
-		t.Error("reasoning should be captured")
+	out, ok := findAttr(attrs, AttrGenAIOutputMessages)
+	if !ok || !strings.Contains(out, `"type":"reasoning"`) {
+		t.Errorf("reasoning should be captured: %s", out)
 	}
-	if _, ok := findAttr(attrs, AttrGenAICompletion); ok {
-		t.Error("completion should be absent when only WithCaptureReasoning is set")
+	if strings.Contains(out, "the answer") {
+		t.Errorf("answer text recorded when only WithCaptureReasoning is set: %s", out)
+	}
+	if _, ok := findAttr(attrs, AttrGenAIInputMessages); ok {
+		t.Error("input messages should be absent when only WithCaptureReasoning is set")
 	}
 }
 
 // TestInstrumentProvider_StreamCapturesReasoning verifies that a
 // reasoning-only terminal Message (the streaming-capture shape produced
-// by ExtractThinkingBlocks / native reasoning providers) lands on
-// gen_ai.reasoning while gen_ai.completion stays the clean streamed text.
+// by ExtractThinkingBlocks / native reasoning providers) adds a reasoning
+// part without displacing the streamed text.
 func TestInstrumentProvider_StreamCapturesReasoning(t *testing.T) {
 	t.Parallel()
 	exp, tp := newRecorder(t)
@@ -135,20 +140,9 @@ func TestInstrumentProvider_StreamCapturesReasoning(t *testing.T) {
 	_ = tp.ForceFlush(context.Background())
 
 	attrs := exp.GetSpans()[0].Attributes
-	reasoning, ok := findAttr(attrs, AttrGenAIReasoning)
-	if !ok || reasoning != `["my reasoning"]` {
-		t.Errorf("gen_ai.reasoning = %q (ok=%v), want [\"my reasoning\"]", reasoning, ok)
-	}
-	// Completion must be the clean streamed text, NOT displaced by the
-	// reasoning-only terminal message.
-	completion, ok := findAttr(attrs, AttrGenAICompletion)
-	if !ok {
-		t.Fatal("gen_ai.completion absent")
-	}
-	if !strings.Contains(completion, "the answer") {
-		t.Errorf("completion lost streamed text: %q", completion)
-	}
-	if strings.Contains(completion, "my reasoning") {
-		t.Errorf("reasoning leaked into completion: %q", completion)
+	got, _ := findAttr(attrs, AttrGenAIOutputMessages)
+	want := `[{"role":"assistant","parts":[{"type":"reasoning","content":"my reasoning"},{"type":"text","content":"the answer"}]}]`
+	if got != want {
+		t.Errorf("gen_ai.output.messages = %s, want %s", got, want)
 	}
 }

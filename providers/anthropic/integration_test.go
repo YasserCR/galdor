@@ -29,6 +29,7 @@ var testModels = []string{
 	"claude-haiku-4-5",
 	"claude-sonnet-4-6",
 	"claude-opus-4-7",
+	"claude-haiku-5-5",
 }
 
 func newIntegrationProvider(t *testing.T) *Provider {
@@ -151,5 +152,91 @@ func TestIntegration_AuthFailure(t *testing.T) {
 	})
 	if !errors.Is(err, provider.ErrAuth) {
 		t.Fatalf("err = %v, want ErrAuth", err)
+	}
+}
+
+// TestIntegration_ReasoningToolRoundTrip runs a reasoning + tool loop on a
+// budget-thinking model and an adaptive-thinking one, and a plain tool
+// loop on a model that thinks without being asked and omits its thinking
+// text: the second turn fails when the signed thinking blocks aren't sent
+// back unchanged.
+func TestIntegration_ReasoningToolRoundTrip(t *testing.T) {
+	p := newIntegrationProvider(t)
+	weather := schema.ToolDef{
+		Name:        "get_weather",
+		Description: "Current weather for a city",
+		Schema:      []byte(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}`),
+	}
+	reasoning := &provider.ReasoningConfig{Enabled: true, Effort: provider.ReasoningEffortHigh}
+	for _, tc := range []struct {
+		name      string
+		model     string
+		reasoning *provider.ReasoningConfig
+	}{
+		{"claude-haiku-4-5", "claude-haiku-4-5", reasoning},
+		{"claude-haiku-5-5", "claude-haiku-5-5", reasoning},
+		{"claude-haiku-5-5/default-thinking", "claude-haiku-5-5", nil},
+	} {
+		model := tc.model
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			defer cancel()
+			maxTokens := 4096
+			req := provider.Request{
+				Model:     model,
+				MaxTokens: &maxTokens,
+				Tools:     []schema.ToolDef{weather},
+				Reasoning: tc.reasoning,
+				Messages: []schema.Message{schema.UserMessage(
+					"A train leaves at 09:40 and covers 287 km at 82 km/h. Work out its arrival time, " +
+						"then call the tool for the weather in Lima and answer in one sentence.")},
+			}
+			first, err := p.Generate(ctx, req)
+			if err != nil {
+				t.Fatalf("turn 1: %v", err)
+			}
+			if len(first.Message.ToolCalls) == 0 {
+				t.Skipf("model answered without calling the tool: %q", first.Message.Text())
+			}
+			req.Messages = append(req.Messages, first.Message,
+				schema.ToolResultMessage(first.Message.ToolCalls[0].ID, `{"temp_c":19,"sky":"cloudy"}`))
+			second, err := p.Generate(ctx, req)
+			if err != nil {
+				t.Fatalf("turn 2: %v", err)
+			}
+			if second.Message.Text() == "" {
+				t.Errorf("turn 2 returned no text (stop=%s)", second.StopReason)
+			}
+		})
+	}
+}
+
+// TestIntegration_StructuredOutput covers both structured-output paths: a
+// forced tool (Haiku 4.5) and output_config.format (Sonnet 5.5, which
+// rejects a forced tool choice).
+func TestIntegration_StructuredOutput(t *testing.T) {
+	p := newIntegrationProvider(t)
+	type person struct {
+		Name string `json:"name"`
+		Age  int    `json:"age"`
+	}
+	for _, model := range []string{"claude-haiku-4-5", "claude-sonnet-5-5"} {
+		model := model
+		t.Run(model, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			maxTokens := 1024
+			got, err := provider.GenerateStructured[person](ctx, p, provider.Request{
+				Model:     model,
+				MaxTokens: &maxTokens,
+				Messages:  []schema.Message{schema.UserMessage("Extract the person: Ana is 31 years old.")},
+			})
+			if err != nil {
+				t.Fatalf("GenerateStructured: %v", err)
+			}
+			if got.Name != "Ana" || got.Age != 31 {
+				t.Errorf("got %+v, want Ana/31", got)
+			}
+		})
 	}
 }

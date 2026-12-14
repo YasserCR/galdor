@@ -307,7 +307,11 @@ func formatExtras(sp store.Span) string {
 	if v, ok := sp.Attributes["galdor.node.name"].(string); ok && v != "" {
 		parts = append(parts, "node="+v)
 	}
-	if v, ok := sp.Attributes["galdor.provider.name"].(string); ok && v != "" {
+	// gen_ai.provider.name; runs recorded by galdor before v1.9 carry
+	// galdor.provider.name instead.
+	if v, ok := sp.Attributes["gen_ai.provider.name"].(string); ok && v != "" {
+		parts = append(parts, "provider="+v)
+	} else if v, ok := sp.Attributes["galdor.provider.name"].(string); ok && v != "" {
 		parts = append(parts, "provider="+v)
 	}
 	if v, ok := sp.Attributes["gen_ai.tool.name"].(string); ok && v != "" {

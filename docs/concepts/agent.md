@@ -20,13 +20,29 @@ type Config struct {
 
     InputGuards  []guardrail.InputGuard    // optional: vet input before the model
     OutputGuards []guardrail.OutputGuard   // optional: vet output before returning
+
+    Compact     compact.Compactor          // optional: shorten the conversation before each model call
+    TokenBudget int                        // optional: stop once the run has used this many tokens
+
+    NeedsApproval func(schema.ToolCall) bool                                       // optional: calls a person must approve
+    Approve       func(context.Context, schema.ToolCall) (agent.Approval, error)  // optional: ask while the run waits
+
+    ClientTools []schema.ToolDef           // optional: tools the caller runs itself
+    OnStream    func(provider.Event)       // optional: stream each model call
 }
 
 type State struct {
     Messages   []schema.Message
     FinalText  string
     Iterations int
+
+    Usage           schema.Usage              // tokens used by the run's model calls
+    StoppedAtBudget bool
+    Compactions     int
+    Approvals       map[string]agent.Approval // decisions on tool calls, by call ID
 }
+
+func (s State) PendingToolCalls() []schema.ToolCall
 
 func NewReAct(cfg Config) (*graph.Runnable[State], error)
 func Run(ctx context.Context, cfg Config, input string, system ...string) (string, error)
@@ -126,7 +142,7 @@ Because `r` is a regular `graph.Runnable[agent.State]`, you can also call `r.Str
 
 ### 4. Force tool use
 
-`ForceToolUse: true` sets `provider.ToolChoiceRequired` on the first turn, so the model must call at least one tool before being allowed to produce text. Useful for "always answer through tools" agents.
+`ForceToolUse: true` sets `provider.ToolChoiceRequired` on the first turn, so the model must call at least one tool before being allowed to produce text. Useful for "always answer through tools" agents. Models that reject a forced tool choice (Claude Opus and Sonnet 5.5 and later, Claude Fable and Mythos 5.1 and later) get `auto` instead, so on them the first tool call is not guaranteed; name the tool in the system prompt.
 
 ```go
 agent.Config{
@@ -165,6 +181,70 @@ agent.PlanExecuteConfig{
 }
 ```
 
+### 6. Keep long conversations inside the context window
+
+Set `Compact` to shorten the conversation before each model call. [`pkg/compact`](compact.md) provides two compactors: `compact.Window(n)` keeps the system messages and the last `n` messages, and `compact.Summarize` replaces older turns with a model-written summary once the conversation passes a token threshold. The shortened conversation replaces `State.Messages`, and `State.Compactions` counts how often it happened.
+
+```go
+summarize, err := compact.Summarize(compact.SummarizeConfig{
+    Provider:  p,
+    Model:     "claude-haiku-5-5",
+    Threshold: 150_000,
+})
+if err != nil { ... }
+answer, err := agent.Run(ctx, agent.Config{Provider: p, Model: "claude-sonnet-5-5", Tools: reg, Compact: summarize}, task)
+```
+
+### 7. Cap what a run spends
+
+`State.Usage` totals the tokens the run's model calls reported. Set `TokenBudget` to stop the loop before a model call once the total reaches the budget; `Run` then returns `agent.ErrTokenBudget` together with the last text the model produced. A single call can go past the budget, so leave room for one.
+
+```go
+text, err := agent.Run(ctx, agent.Config{Provider: p, Model: m, Tools: reg, TokenBudget: 200_000}, task)
+if errors.Is(err, agent.ErrTokenBudget) { ... }
+```
+
+### 8. Approve tool calls before they run
+
+`NeedsApproval` picks the tool calls a person must approve. There are two ways to collect the decision.
+
+When a person can answer right away, as in a terminal, set `Approve`. The loop asks it for each selected call and waits. With `Approve` and no `NeedsApproval`, every call is asked about.
+
+```go
+agent.Config{
+    Provider: p, Model: m, Tools: reg,
+    NeedsApproval: func(c schema.ToolCall) bool { return c.Name == "send_email" },
+    Approve: func(ctx context.Context, c schema.ToolCall) (agent.Approval, error) {
+        ok := askOnTerminal("Run " + c.Name + " with " + string(c.Arguments) + "?")
+        return agent.Approval{Approved: ok, Reason: "declined at the terminal"}, nil
+    },
+}
+```
+
+When the answer comes later, from a UI or a chat message, leave `Approve` unset. The run pauses before running tools and returns `graph.ErrInterrupted`. Read the waiting calls with `State.PendingToolCalls`, record a decision for each in `State.Approvals`, keyed by call ID, and continue. With a checkpointer, continue through `Resume` with `OverrideState`. Without one, invoke again with the returned state: the pending calls run without another model call.
+
+```go
+r, _ := agent.NewReAct(cfg)
+state, err := r.Invoke(ctx, agent.State{Messages: msgs})
+if errors.Is(err, graph.ErrInterrupted) {
+    state.Approvals = map[string]agent.Approval{}
+    for _, c := range state.PendingToolCalls() {
+        state.Approvals[c.ID] = agent.Approval{Approved: reviewer.Approves(c)}
+    }
+    state, err = r.Invoke(ctx, state)
+}
+```
+
+A denied call does not run. The model receives a tool result that says it was denied, with the reason when there is one.
+
+### 9. Tools the caller runs
+
+`ClientTools` declares tools that the model can call but that run outside the agent, for example in a browser. When the model calls one, the loop first runs its other calls from `Tools`, then stops. The calls left are `State.PendingToolCalls`. Append a `schema.ToolResultMessage` for each and invoke again with the state. `Run` returns `agent.ErrClientToolCalls` in that case. The [AG-UI handler](agui.md) uses this for frontend tools.
+
+### 10. Stream the model's reply
+
+Set `OnStream` to stream each model call, when the provider supports it, and receive every `provider.Event` as it arrives: text deltas, tool-call deltas, start and stop. The reply is assembled from the events afterwards, so `OutputGuards` vet it only after its text has been passed on. With a provider that does not stream, `OnStream` is not called and the loop uses `Generate`.
+
 ## From the CLI (`galdor cast`)
 
 You can run a ReAct agent without writing Go: `galdor cast <agent.yaml> "<input>"` maps a YAML *agent block* to `agent.Config` and runs it.
@@ -197,6 +277,8 @@ See [`examples/cast-agent`](../../examples/cast-agent/) for a complete file.
 - **`MaxSteps` is set for you.** The compiled ReAct runnable sets `MaxSteps = MaxIterations*3 + 4` so the graph's hard step ceiling doesn't fire before the soft iteration cap. Override `Runnable.MaxSteps` if you have an unusual topology.
 - **`Run` swallows the partial state.** When the underlying `Invoke` returns an error, `Run` returns the last `FinalText` (often empty) and the error. If you need the full conversation on failure, drive the `Runnable` directly and read `state.Messages`.
 - **Plan parsing is permissive but not magic.** The default prompts ask for strict JSON; the parsers strip ```json fences and leading prose. If you override the prompts and the LLM emits free text, parsing fails with `agent: planner output: ...`. Keep the JSON contract or replace both prompts together.
+- **Tokens spent compacting are not in `State.Usage`.** Count them with `compact.SummarizeConfig.OnUsage`.
+- **A paused run must be continued with its state.** After an approval pause, invoking with a fresh conversation starts over. Keep the state the run returned, or use a checkpointer.
 - **Inner ReAct iteration caps apply per step.** `MaxStepIterations` (default 6) bounds the inner loop, `MaxIterations` (default 8) bounds the outer plan/execute/replan cycles. Total LLM calls can reach ~`MaxIterations * (1 + MaxStepIterations)`.
 
 ## See also
@@ -207,4 +289,5 @@ See [`examples/cast-agent`](../../examples/cast-agent/) for a complete file.
 - [Guardrail](guardrail.md) — the guards you can pass via `Config.InputGuards` / `OutputGuards`.
 - [Multi-agent pattern](../patterns/multi-agent.md) — when one ReAct is not enough.
 - [Human-in-the-loop pattern](../patterns/human-in-the-loop.md) — pausing an agent for review.
+- [Compact](compact.md), [Skill](skill.md), [AG-UI](agui.md), [Temporal agent](temporalagent.md) — packages that plug into the loop.
 - Examples: [`agent-react`](../../examples/agent-react/), [`tools-loop`](../../examples/tools-loop/), [`integration-support-bot`](../../examples/integration-support-bot/).

@@ -10,36 +10,37 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // NewStreamableHTTPTransport returns a Transport that runs an HTTP
-// server bound to addr and speaks the MCP "Streamable HTTP" transport
-// introduced in the 2024-11-05 spec revision. One endpoint is mounted:
+// server bound to addr and speaks the MCP Streamable HTTP transport on a
+// single endpoint, POST /. Each request is its own POST and gets its
+// JSON-RPC response as an application/json body.
 //
-//   - POST /  — clients POST JSON-RPC requests. The server replies
-//     with the matching JSON-RPC response either as a single
-//     `application/json` body, or as a `text/event-stream` body of
-//     SSE-framed frames when the response needs to be streamed
-//     (long-running tools, notifications). Clients must accept both
-//     content types via `Accept: application/json, text/event-stream`.
+// A request of the stateless revision carries the MCP-Protocol-Version,
+// Mcp-Method and (for tools/call) Mcp-Name headers, which must match the
+// body; a mismatch is answered with 400 and a HeaderMismatch error. An
+// unsupported protocol version is answered with 400, an unknown method
+// with 404. Mcp-Session-Id is ignored for these requests.
 //
-// Session id is propagated via the `Mcp-Session-Id` HTTP header. The
-// server assigns one on the response to `initialize` and the client
-// must echo it back on every subsequent request in the same session.
+// Clients of handshake-based revisions are served as before: the server
+// assigns a session id on the response to initialize, and later requests
+// must echo it in Mcp-Session-Id. DELETE ends that session. GET is
+// answered with 405: the server pushes nothing outside a response.
 //
-// Concurrency: the host (Server.Serve) dispatches each request in its
-// own goroutine and loops straight back to Recv, so several POSTs in
-// one session can be in flight at once. Each in-flight request's reply
-// channel is tracked in a map keyed by its JSON-RPC id; Send routes a
-// reply to the matching waiter by the id of the message it is sending,
-// the same way the client correlates replies. This keeps overlapping
-// same-session requests from clobbering each other.
+// Any number of clients can use the transport at once, and they may
+// reuse each other's JSON-RPC ids: the transport gives every request an
+// id of its own on the way in and restores the client's on the way out.
+// A client that disconnects before its response cancels the request.
+//
+// Requests whose Origin header is not a loopback origin are rejected with
+// 403, as protection against DNS rebinding.
 //
 // Close shuts the HTTP server down. Idempotent.
-//
-// Spec: https://modelcontextprotocol.io/specification/2025-03-26/basic/transports#streamable-http
 func NewStreamableHTTPTransport(addr string) Transport {
 	return newStreamableHTTPTransport(addr)
 }
@@ -63,8 +64,8 @@ func newStreamableHTTPTransport(addr string) *streamableHTTPTransport {
 }
 
 // httpRequest carries one POST body to Recv and provides a one-shot
-// reply channel back to the HTTP handler. id is the JSON-RPC request
-// id (raw bytes, as a string) used to correlate the eventual Send.
+// reply channel back to the HTTP handler. id is the transport's own
+// JSON-RPC id for the request, used to correlate the eventual Send.
 type httpRequest struct {
 	id    string
 	body  []byte
@@ -78,12 +79,12 @@ type streamableHTTPTransport struct {
 	addr     string
 	startErr chan error
 
+	seq atomic.Int64 // numbers the transport's own request ids
+
 	mu        sync.Mutex
-	sessionID string // assigned on the response to `initialize`
-	// pending maps a JSON-RPC request id (its raw JSON bytes, as a
-	// string) to the in-flight request awaiting a reply. Keyed by id so
-	// overlapping same-session requests are correlated correctly rather
-	// than sharing a single slot.
+	sessionID string // legacy session, assigned on the response to `initialize`
+	// pending maps a request's transport id (its raw JSON bytes, as a
+	// string) to the in-flight request awaiting a reply.
 	pending map[string]*httpRequest
 
 	incoming chan httpRequest
@@ -148,25 +149,15 @@ func (t *streamableHTTPTransport) StartError() error {
 }
 
 func (t *streamableHTTPTransport) handle(w http.ResponseWriter, r *http.Request) {
-	// DNS-rebinding guard (per the MCP spec): a browser attaches an
-	// Origin header on cross-site requests, so reject any Origin that
-	// isn't loopback. Non-browser MCP clients send no Origin and pass.
 	if !originAllowed(r) {
-		http.Error(w, "forbidden origin", http.StatusForbidden)
+		writeRPCError(w, http.StatusForbidden, nil, ErrCodeInvalidRequest, "forbidden origin")
 		return
 	}
 	switch r.Method {
 	case http.MethodPost:
 		t.handlePost(w, r)
-	case http.MethodGet:
-		// Some clients optionally open a GET for server-initiated
-		// notifications; we don't push any yet, so 405 is the honest
-		// answer. Returning 200 with an empty SSE stream would be
-		// equally spec-legal.
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	case http.MethodDelete:
-		// Spec allows DELETE to terminate a session. We accept any
-		// matching id and clear it; the next POST starts fresh.
+		// Ends a legacy session; the next initialize starts a new one.
 		sid := r.Header.Get("Mcp-Session-Id")
 		t.mu.Lock()
 		if sid != "" && sid == t.sessionID {
@@ -179,6 +170,81 @@ func (t *streamableHTTPTransport) handle(w http.ResponseWriter, r *http.Request)
 	}
 }
 
+// writeRPCError answers with a JSON-RPC error body and the given status.
+func writeRPCError(w http.ResponseWriter, status int, id json.RawMessage, code int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(errorReply(id, code, message, ""))
+}
+
+// postMessage is the part of a POSTed JSON-RPC message the transport
+// reads for routing and header validation.
+type postMessage struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params struct {
+		Name string                     `json:"name"`
+		URI  string                     `json:"uri"`
+		Meta map[string]json.RawMessage `json:"_meta"`
+	} `json:"params"`
+}
+
+// checkHeaders validates the headers of a stateless-revision request
+// against its body. It returns the error code and message to answer
+// with, or 0 when the request is valid.
+func checkHeaders(r *http.Request, msg postMessage, version string) (int, string) {
+	if hv := r.Header.Get("MCP-Protocol-Version"); hv != version {
+		if hv == "" {
+			return ErrCodeHeaderMismatch, "Header mismatch: MCP-Protocol-Version header is required"
+		}
+		return ErrCodeHeaderMismatch, fmt.Sprintf("Header mismatch: MCP-Protocol-Version header value %q does not match body value %q", hv, version)
+	}
+	if hm := r.Header.Get("Mcp-Method"); hm != msg.Method {
+		if hm == "" {
+			return ErrCodeHeaderMismatch, "Header mismatch: Mcp-Method header is required"
+		}
+		return ErrCodeHeaderMismatch, fmt.Sprintf("Header mismatch: Mcp-Method header value %q does not match body value %q", hm, msg.Method)
+	}
+	var want string
+	switch msg.Method {
+	case MethodToolsCall, "prompts/get":
+		want = msg.Params.Name
+	case "resources/read":
+		want = msg.Params.URI
+	default:
+		return 0, ""
+	}
+	raw := r.Header.Get("Mcp-Name")
+	if raw == "" {
+		return ErrCodeHeaderMismatch, "Header mismatch: Mcp-Name header is required"
+	}
+	got, err := decodeHeaderValue(raw)
+	if err != nil {
+		return ErrCodeHeaderMismatch, "Header mismatch: Mcp-Name header value is malformed"
+	}
+	if got != want {
+		return ErrCodeHeaderMismatch, fmt.Sprintf("Header mismatch: Mcp-Name header value %q does not match body value %q", got, want)
+	}
+	return 0, ""
+}
+
+// statusFor returns the HTTP status for a stateless-revision reply.
+func statusFor(reply []byte) int {
+	var probe struct {
+		Error *RPCError `json:"error"`
+	}
+	if json.Unmarshal(reply, &probe) != nil || probe.Error == nil {
+		return http.StatusOK
+	}
+	switch probe.Error.Code {
+	case ErrCodeHeaderMismatch, ErrCodeMissingClientCapability, ErrCodeUnsupportedVersion:
+		return http.StatusBadRequest
+	case ErrCodeMethodNotFound:
+		return http.StatusNotFound
+	}
+	return http.StatusOK
+}
+
 func (t *streamableHTTPTransport) handlePost(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxMessageBytes)
 	body, err := io.ReadAll(r.Body)
@@ -188,92 +254,106 @@ func (t *streamableHTTPTransport) handlePost(w http.ResponseWriter, r *http.Requ
 	}
 	defer func() { _ = r.Body.Close() }()
 
-	// Peek the body to know whether the client expects a reply (request)
-	// or this is a notification (no id field).
-	var probe rpcMessage
-	if err := json.Unmarshal(body, &probe); err != nil {
-		http.Error(w, "parse JSON-RPC: "+err.Error(), http.StatusBadRequest)
+	var msg postMessage
+	if json.Unmarshal(body, &msg) != nil {
+		writeRPCError(w, http.StatusBadRequest, nil, ErrCodeParseError, "parse error")
 		return
 	}
+	isNotification := len(msg.ID) == 0
 
-	// Session-id validation: anything other than `initialize` must
-	// echo the assigned id. We do this leniently — if no id has been
-	// assigned yet we accept the request and let the host produce an
-	// id during initialize.
-	sid := r.Header.Get("Mcp-Session-Id")
-	t.mu.Lock()
-	have := t.sessionID
-	t.mu.Unlock()
-	// Once a session id has been assigned, every non-initialize request
-	// must echo it exactly — including not omitting it. The old check
-	// skipped validation when the header was absent, so any request
-	// without the header bypassed the session entirely.
-	if have != "" && probe.Method != MethodInitialize && sid != have {
-		http.Error(w, "missing or unknown session id", http.StatusNotFound)
-		return
+	var version string
+	if raw, ok := msg.Params.Meta[metaProtocolVersion]; ok {
+		_ = json.Unmarshal(raw, &version)
 	}
-
-	isNotification := len(probe.ID) == 0
-
-	req := httpRequest{
-		id:    string(probe.ID),
-		body:  body,
-		reply: make(chan []byte, 1),
-		ctx:   r.Context(),
-	}
-
-	// Register the pending request (requests only) BEFORE handing off, so
-	// the check-and-insert is atomic: two concurrent POSTs reusing one
-	// JSON-RPC id can't clobber each other's reply slot — the second is
-	// rejected rather than orphaning the first.
-	if !isNotification {
-		t.mu.Lock()
-		if _, dup := t.pending[req.id]; dup {
-			t.mu.Unlock()
-			http.Error(w, "duplicate in-flight request id", http.StatusConflict)
+	modern := version != ""
+	if modern && !isNotification {
+		if code, text := checkHeaders(r, msg, version); code != 0 {
+			writeRPCError(w, http.StatusBadRequest, msg.ID, code, text)
 			return
 		}
-		t.pending[req.id] = &req
+		var caps map[string]json.RawMessage
+		if raw, ok := msg.Params.Meta[metaClientCapabilities]; !ok || json.Unmarshal(raw, &caps) != nil || caps == nil {
+			writeRPCError(w, http.StatusBadRequest, msg.ID, ErrCodeInvalidParams, "_meta."+metaClientCapabilities+" must be an object")
+			return
+		}
+	}
+	if !modern {
+		if hv := r.Header.Get("MCP-Protocol-Version"); isModernVersion(hv) {
+			writeRPCError(w, http.StatusBadRequest, msg.ID, ErrCodeHeaderMismatch,
+				"Header mismatch: MCP-Protocol-Version header names "+hv+" but the body has no _meta."+metaProtocolVersion)
+			return
+		}
+		// A legacy session, once assigned, must be echoed by every
+		// request but initialize.
+		t.mu.Lock()
+		have := t.sessionID
 		t.mu.Unlock()
-		// Clean the slot up on every return path below (handoff failure,
-		// cancellation, or after the reply lands), so a request that
-		// gives up never leaks its pending entry.
-		defer func() {
-			t.mu.Lock()
-			delete(t.pending, req.id)
-			t.mu.Unlock()
-		}()
+		if have != "" && msg.Method != MethodInitialize && r.Header.Get("Mcp-Session-Id") != have {
+			http.Error(w, "missing or unknown session id", http.StatusNotFound)
+			return
+		}
 	}
 
-	// Hand off to Recv.
+	if isNotification {
+		if msg.Method == MethodCancelled {
+			// Over HTTP a client cancels by closing its request; a
+			// cancellation naming its own ids cannot be mapped to ours.
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		select {
+		case t.incoming <- httpRequest{body: body, ctx: r.Context()}:
+			w.WriteHeader(http.StatusAccepted)
+		case <-t.done:
+			http.Error(w, "transport closed", http.StatusServiceUnavailable)
+		case <-r.Context().Done():
+		}
+		return
+	}
+
+	// Give the request an id of the transport's own, so clients that
+	// number their requests alike cannot collide.
+	internal := strconv.Quote("h" + strconv.FormatInt(t.seq.Add(1), 10))
+	rewritten, err := replaceID(body, json.RawMessage(internal))
+	if err != nil {
+		writeRPCError(w, http.StatusBadRequest, nil, ErrCodeInvalidRequest, "invalid request")
+		return
+	}
+	req := httpRequest{id: internal, body: rewritten, reply: make(chan []byte, 1), ctx: r.Context()}
+	t.mu.Lock()
+	t.pending[internal] = &req
+	t.mu.Unlock()
+	defer func() {
+		t.mu.Lock()
+		delete(t.pending, internal)
+		t.mu.Unlock()
+	}()
+
 	select {
 	case t.incoming <- req:
 	case <-t.done:
 		http.Error(w, "transport closed", http.StatusServiceUnavailable)
 		return
 	case <-r.Context().Done():
-		http.Error(w, "request cancelled", http.StatusRequestTimeout)
 		return
 	}
 
-	if isNotification {
-		// No reply expected; the host's Server loop ignores
-		// notifications.
-		close(req.reply)
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-
-	// Wait for exactly one reply from Send.
 	select {
 	case reply, ok := <-req.reply:
 		if !ok {
 			http.Error(w, "no reply", http.StatusInternalServerError)
 			return
 		}
-		// If this was an `initialize` response, mint a session id and
-		// pin it on the transport so the client can echo it.
-		if probe.Method == MethodInitialize {
+		reply, err = replaceID(reply, msg.ID)
+		if err != nil {
+			http.Error(w, "encode reply", http.StatusInternalServerError)
+			return
+		}
+		status := http.StatusOK
+		if modern {
+			status = statusFor(reply)
+		}
+		if !modern && msg.Method == MethodInitialize {
 			t.mu.Lock()
 			if t.sessionID == "" {
 				t.sessionID = newSessionID()
@@ -283,22 +363,51 @@ func (t *streamableHTTPTransport) handlePost(w http.ResponseWriter, r *http.Requ
 			w.Header().Set("Mcp-Session-Id", id)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(status)
 		_, _ = w.Write(reply)
 	case <-t.done:
 		http.Error(w, "transport closed", http.StatusServiceUnavailable)
 	case <-r.Context().Done():
-		http.Error(w, "request cancelled", http.StatusRequestTimeout)
+		// The client went away: tell the server to stop working on it.
+		t.cancel(internal)
 	}
 }
 
-// Recv pops the next POST body off the queue and, for requests
-// (non-empty id), registers its reply channel keyed by id so the
-// matching Send can fulfil it. Returns io.EOF on close.
+// cancel hands the server a notifications/cancelled for the request
+// with the given transport id, without blocking the caller.
+func (t *streamableHTTPTransport) cancel(id string) {
+	frame, err := json.Marshal(rpcMessage{
+		JSONRPC: "2.0",
+		Method:  MethodCancelled,
+		Params:  json.RawMessage(`{"requestId":` + id + `,"reason":"client disconnected"}`),
+	})
+	if err != nil {
+		return
+	}
+	go func() {
+		select {
+		case t.incoming <- httpRequest{body: frame, ctx: context.Background()}:
+		case <-t.done:
+		case <-time.After(5 * time.Second):
+		}
+	}()
+}
+
+// replaceID returns the JSON-RPC message in body with its id set to id.
+func replaceID(body []byte, id json.RawMessage) ([]byte, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, err
+	}
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	m["id"] = id
+	return json.Marshal(m)
+}
+
+// Recv pops the next POST body off the queue. Returns io.EOF on close.
 func (t *streamableHTTPTransport) Recv(ctx context.Context) ([]byte, error) {
-	// Pending registration happens in handlePost (atomically, before the
-	// handoff) so duplicate in-flight ids are rejected; Recv just pops the
-	// next body off the queue.
 	select {
 	case req := <-t.incoming:
 		return req.body, nil
@@ -316,9 +425,8 @@ func (t *streamableHTTPTransport) Recv(ctx context.Context) ([]byte, error) {
 }
 
 // Send routes msg back to the pending POST handler whose request id
-// matches the id of the message being sent. Replies for unknown ids
-// (e.g. server-initiated notifications) are dropped — on Streamable
-// HTTP without a long-lived GET stream there is nowhere to push them.
+// matches the id of the message being sent. Messages for unknown ids
+// (notifications, replies to requests whose client gave up) are dropped.
 func (t *streamableHTTPTransport) Send(ctx context.Context, msg any) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -332,11 +440,8 @@ func (t *streamableHTTPTransport) Send(ctx context.Context, msg any) error {
 	if err != nil {
 		return fmt.Errorf("mcp: encode frame: %w", err)
 	}
-	// Skip leading/trailing whitespace just to keep the body compact.
 	buf = bytes.TrimSpace(buf)
 
-	// Extract the JSON-RPC id of the reply so we can match it to the
-	// waiting request. Notifications and id-less frames have no waiter.
 	var idHolder struct {
 		ID json.RawMessage `json:"id,omitempty"`
 	}
@@ -350,9 +455,6 @@ func (t *streamableHTTPTransport) Send(ctx context.Context, msg any) error {
 	}
 	t.mu.Unlock()
 	if key == "" || req == nil {
-		// No waiter for this id (notification, or a reply whose request
-		// already gave up). Drop it; a future revision can buffer for a
-		// GET subscriber.
 		return nil
 	}
 	select {

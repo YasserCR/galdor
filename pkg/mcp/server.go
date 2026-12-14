@@ -7,30 +7,48 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/YasserCR/galdor/pkg/tool"
 )
 
 // Server exposes a tool.Registry over the MCP wire. It serves one
-// peer at a time over the configured Transport; spawn one Server
-// instance per inbound connection if you need to support multiple
-// clients (the stdio transport is single-peer by definition).
+// transport at a time; the Streamable HTTP transport carries any number
+// of clients through it, the stdio transport one.
 //
-// Servers are safe to construct; Serve is what binds them to a
-// transport and starts handling frames.
+// The server is dual-era. A request that carries the stateless
+// revision's _meta (protocol version, client capabilities) is served on
+// its own, with no prior handshake. A client of a handshake-based
+// revision that opens with initialize is served under the revision the
+// two negotiate.
+//
+// Set the exported fields before calling Serve.
 type Server struct {
 	reg  *tool.Registry
 	info ServerInfo
 
-	// Strict, when true, rejects requests received before the
-	// initialize handshake completes. Most clients send initialize
-	// first anyway; turning Strict on catches misbehaving clients
-	// early.
+	// Strict, when true, rejects requests from handshake-based clients
+	// that arrive before the initialize handshake completes. Requests
+	// that carry the stateless revision's _meta are never affected.
 	Strict bool
+
+	// Instructions is natural-language guidance about the server and its
+	// tools, returned by server/discover and initialize.
+	Instructions string
+
+	// DescribeTool, when set, is called for each tool listed so it can
+	// fill the parts of the MCP description a tool.AnyTool does not
+	// carry: Title, Annotations, OutputSchema, Icons. Name and
+	// InputSchema should be left as they are.
+	DescribeTool func(t tool.AnyTool, def *ToolDef)
+
+	// ToolsTTL is how long a client may cache the tool list. Zero means
+	// the list should be considered stale at once.
+	ToolsTTL time.Duration
 }
 
-// NewServer constructs a Server backed by reg. info populates the
-// serverInfo block returned during the initialize handshake.
+// NewServer constructs a Server backed by reg. info identifies the
+// server to clients.
 func NewServer(reg *tool.Registry, info ServerInfo) *Server {
 	if info.Name == "" {
 		info.Name = "galdor-mcp"
@@ -47,7 +65,9 @@ func NewServer(reg *tool.Registry, info ServerInfo) *Server {
 //
 // Concurrency: requests are dispatched in goroutines so a slow tool
 // doesn't block the receive loop. Send is synchronized inside the
-// Transport, so concurrent replies stay frame-aligned.
+// Transport, so concurrent replies stay frame-aligned. A
+// notifications/cancelled naming an in-flight request cancels its
+// context, and no reply is sent for it.
 func (s *Server) Serve(ctx context.Context, t Transport) error {
 	defer func() { _ = t.Close() }()
 
@@ -55,6 +75,7 @@ func (s *Server) Serve(ctx context.Context, t Transport) error {
 		mu          sync.Mutex
 		initialized bool
 		wg          sync.WaitGroup
+		inflight    = map[string]context.CancelFunc{}
 	)
 	// Bound concurrent in-flight dispatches so a peer can't flood the
 	// server into spawning unbounded goroutines. A full semaphore applies
@@ -88,10 +109,20 @@ func (s *Server) Serve(ctx context.Context, t Transport) error {
 		}
 		// Notifications don't get replies; just route by method.
 		if len(msg.ID) == 0 {
-			if msg.Method == MethodInitialized {
+			switch msg.Method {
+			case MethodInitialized:
 				mu.Lock()
 				initialized = true
 				mu.Unlock()
+			case MethodCancelled:
+				var p cancelledParams
+				if json.Unmarshal(msg.Params, &p) == nil && len(p.RequestID) > 0 {
+					mu.Lock()
+					if cancel, ok := inflight[string(p.RequestID)]; ok {
+						cancel()
+					}
+					mu.Unlock()
+				}
 			}
 			continue
 		}
@@ -99,7 +130,7 @@ func (s *Server) Serve(ctx context.Context, t Transport) error {
 		mu.Lock()
 		isInit := initialized
 		mu.Unlock()
-		if s.Strict && !isInit && msg.Method != MethodInitialize {
+		if s.Strict && !isInit && msg.Method != MethodInitialize && requestVersion(msg.Params) == "" {
 			_ = t.Send(ctx, errorReply(msg.ID, ErrCodeInvalidRequest, "server not initialized", "send initialize first"))
 			continue
 		}
@@ -112,16 +143,28 @@ func (s *Server) Serve(ctx context.Context, t Transport) error {
 			wg.Wait()
 			return nil
 		}
+		reqCtx, cancel := context.WithCancel(ctx)
+		key := string(msg.ID)
+		mu.Lock()
+		inflight[key] = cancel
+		mu.Unlock()
 		wg.Add(1)
 		go func(req rpcMessage) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			reply := s.dispatchSafe(ctx, req)
-			if err := t.Send(ctx, reply); err != nil {
-				// Best-effort: nothing we can do if the peer's
-				// gone. Log when we add a logger.
-				_ = err
+			defer func() {
+				mu.Lock()
+				delete(inflight, key)
+				mu.Unlock()
+				cancel()
+			}()
+			reply := s.dispatchSafe(reqCtx, req)
+			if reqCtx.Err() != nil && ctx.Err() == nil {
+				// Cancelled by the client: it will not read a reply.
+				return
 			}
+			// Best-effort: nothing we can do if the peer's gone.
+			_ = t.Send(ctx, reply)
 		}(msg)
 	}
 }
@@ -152,76 +195,176 @@ func (s *Server) dispatchSafe(ctx context.Context, req rpcMessage) (reply rpcMes
 	return s.dispatch(ctx, req)
 }
 
+// requestVersion returns the protocol version a request declares in its
+// _meta, or "" when it declares none (a handshake-based client).
+func requestVersion(params json.RawMessage) string {
+	var p struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if len(params) == 0 || json.Unmarshal(params, &p) != nil {
+		return ""
+	}
+	var v string
+	if raw, ok := p.Meta[metaProtocolVersion]; ok {
+		_ = json.Unmarshal(raw, &v)
+	}
+	return v
+}
+
+// checkModernMeta validates the _meta of a request that declares a
+// protocol version. It returns an error reply, or nil when the request
+// may proceed.
+func checkModernMeta(req rpcMessage, version string) *rpcMessage {
+	if !isModernVersion(version) && !isLegacyVersion(version) {
+		data, _ := json.Marshal(unsupportedVersionData{Supported: SupportedProtocolVersions(), Requested: version})
+		reply := rpcMessage{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{
+			Code: ErrCodeUnsupportedVersion, Message: "Unsupported protocol version", Data: data,
+		}}
+		return &reply
+	}
+	var p struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	raw, ok := p.Meta[metaClientCapabilities]
+	var caps map[string]json.RawMessage
+	if !ok || json.Unmarshal(raw, &caps) != nil || caps == nil {
+		reply := errorReply(req.ID, ErrCodeInvalidParams, "invalid params", "_meta."+metaClientCapabilities+" must be an object")
+		return &reply
+	}
+	return nil
+}
+
 // dispatch handles one inbound request and returns the response
-// frame (success or error) to send back. ctx is the connection's
-// context; per-call cancellation could be added later by deriving a
-// child context here.
+// frame (success or error) to send back.
 func (s *Server) dispatch(ctx context.Context, req rpcMessage) rpcMessage {
 	// JSON-RPC 2.0 requires every request to carry `"jsonrpc": "2.0"`.
-	// Reject anything else as an invalid request (the A2A server already
-	// does this; the MCP server must too).
 	if req.JSONRPC != "2.0" {
 		return errorReply(req.ID, ErrCodeInvalidRequest, "invalid request", `"jsonrpc" must be "2.0"`)
 	}
-	switch req.Method {
-	case MethodInitialize:
-		return s.handleInitialize(req)
-	case MethodToolsList:
-		return s.handleToolsList(req)
-	case MethodToolsCall:
-		return s.handleToolsCall(ctx, req)
-	default:
-		return errorReply(req.ID, ErrCodeMethodNotFound, "method not found", req.Method)
+	version := requestVersion(req.Params)
+	if version != "" {
+		if reply := checkModernMeta(req, version); reply != nil {
+			return *reply
+		}
 	}
+	// A request that declares a stateless revision gets that revision's
+	// result shape; a request that declares a handshake-based revision in
+	// _meta, or none, gets the legacy shape.
+	modern := isModernVersion(version)
+
+	switch req.Method {
+	case MethodDiscover:
+		if version == "" {
+			return errorReply(req.ID, ErrCodeInvalidParams, "invalid params", "_meta."+metaProtocolVersion+" is required")
+		}
+		return s.handleDiscover(req)
+	case MethodToolsList:
+		return s.handleToolsList(req, modern)
+	case MethodToolsCall:
+		return s.handleToolsCall(ctx, req, modern)
+	case MethodInitialize:
+		if modern {
+			break
+		}
+		return s.handleInitialize(req)
+	case MethodPing:
+		if modern {
+			break
+		}
+		return successReply(req.ID, struct{}{})
+	}
+	return errorReply(req.ID, ErrCodeMethodNotFound, "method not found", req.Method)
+}
+
+// complete returns the fields of a complete stateless-revision result.
+func (s *Server) complete() resultFields {
+	return resultFields{ResultType: resultComplete, Meta: map[string]any{metaServerInfo: s.info}}
+}
+
+func (s *Server) handleDiscover(req rpcMessage) rpcMessage {
+	ttl := int64(0)
+	return successReply(req.ID, discoverResult{
+		resultFields:      s.complete(),
+		SupportedVersions: SupportedProtocolVersions(),
+		Capabilities:      Capabilities{Tools: &ToolsCapability{}},
+		Instructions:      s.Instructions,
+		TTLMs:             &ttl,
+		CacheScope:        "public",
+	})
 }
 
 func (s *Server) handleInitialize(req rpcMessage) rpcMessage {
-	// Echo the client's requested protocol version ONLY when we actually
-	// support it (a client pinned to a known revision keeps negotiating at
-	// that level). For an omitted or unsupported version, answer with our own
-	// ProtocolVersion instead of blindly claiming support for whatever the
-	// client asked — the spec's "here's what I speak" negotiation response.
+	// Echo the client's requested protocol version only when it is a
+	// handshake-based revision we serve; otherwise answer with the newest
+	// one, which the client may accept or reject.
 	var params initializeParams
 	if len(req.Params) > 0 {
 		_ = json.Unmarshal(req.Params, &params)
 	}
-	version := ProtocolVersion
-	if supportedProtocolVersions[params.ProtocolVersion] {
+	version := LegacyProtocolVersion
+	if isLegacyVersion(params.ProtocolVersion) {
 		version = params.ProtocolVersion
 	}
-	resp := initializeResult{
+	return successReply(req.ID, initializeResult{
 		ProtocolVersion: version,
 		Capabilities:    Capabilities{Tools: &ToolsCapability{}},
 		ServerInfo:      s.info,
-	}
-	return successReply(req.ID, resp)
+		Instructions:    s.Instructions,
+	})
 }
 
-func (s *Server) handleToolsList(req rpcMessage) rpcMessage {
+// toolDefs returns the MCP descriptions of the registry's tools.
+func (s *Server) toolDefs() ([]ToolDef, error) {
 	if s.reg == nil {
-		return successReply(req.ID, toolsListResult{Tools: nil})
+		return []ToolDef{}, nil
 	}
 	tools := s.reg.Tools()
-	out := toolsListResult{Tools: make([]ToolDef, 0, len(tools))}
+	out := make([]ToolDef, 0, len(tools))
 	for _, tl := range tools {
 		raw, err := json.Marshal(tl.Schema())
 		if err != nil {
-			return errorReply(req.ID, ErrCodeInternalError, "encode schema", err.Error())
+			return nil, err
 		}
-		out.Tools = append(out.Tools, ToolDef{
-			Name:        tl.Name(),
-			Description: tl.Description(),
-			InputSchema: raw,
-		})
+		def := ToolDef{Name: tl.Name(), Description: tl.Description(), InputSchema: raw}
+		if s.DescribeTool != nil {
+			s.DescribeTool(tl, &def)
+		}
+		out = append(out, def)
+	}
+	return out, nil
+}
+
+func (s *Server) handleToolsList(req rpcMessage, modern bool) rpcMessage {
+	var params toolsListParams
+	if len(req.Params) > 0 {
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return errorReply(req.ID, ErrCodeInvalidParams, "invalid params", err.Error())
+		}
+	}
+	if params.Cursor != "" {
+		// The whole list goes out in one page, so no cursor is ever valid.
+		return errorReply(req.ID, ErrCodeInvalidParams, "invalid params", "unknown cursor")
+	}
+	defs, err := s.toolDefs()
+	if err != nil {
+		return errorReply(req.ID, ErrCodeInternalError, "encode schema", err.Error())
+	}
+	out := toolsListResult{Tools: defs}
+	if modern {
+		ttl := s.ToolsTTL.Milliseconds()
+		out.resultFields = s.complete()
+		out.TTLMs = &ttl
+		out.CacheScope = "public"
 	}
 	return successReply(req.ID, out)
 }
 
-func (s *Server) handleToolsCall(ctx context.Context, req rpcMessage) rpcMessage {
+func (s *Server) handleToolsCall(ctx context.Context, req rpcMessage, modern bool) rpcMessage {
 	var params toolsCallParams
 	if len(req.Params) > 0 {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return errorReply(req.ID, ErrCodeInvalidParams, "decode tools/call params", err.Error())
+			return errorReply(req.ID, ErrCodeInvalidParams, "invalid params", err.Error())
 		}
 	}
 	if s.reg == nil {
@@ -229,21 +372,32 @@ func (s *Server) handleToolsCall(ctx context.Context, req rpcMessage) rpcMessage
 	}
 	t, ok := s.reg.Get(params.Name)
 	if !ok {
-		return errorReply(req.ID, ErrCodeMethodNotFound, "tool not found", params.Name)
+		return errorReply(req.ID, ErrCodeInvalidParams, "Unknown tool: "+params.Name, "")
+	}
+	var structured bool
+	if s.DescribeTool != nil {
+		def := ToolDef{Name: t.Name()}
+		s.DescribeTool(t, &def)
+		structured = len(def.OutputSchema) > 0
+	}
+	res := toolsCallResult{}
+	if modern {
+		res.ResultType = resultComplete
+		res.Meta = map[string]any{metaServerInfo: s.info}
 	}
 	out, err := t.ExecuteJSON(ctx, params.Arguments)
 	if err != nil {
-		// Tool errors are returned as a regular response with
-		// isError=true so the model can see them, not as JSON-RPC
-		// errors (which would be transport-level failures).
-		return successReply(req.ID, toolsCallResult{
-			Content: []ContentPart{{Type: "text", Text: err.Error()}},
-			IsError: true,
-		})
+		// Tool failures, invalid arguments included, are results with
+		// isError set, so the model sees them and can correct itself.
+		res.Content = []ContentPart{{Type: "text", Text: err.Error()}}
+		res.IsError = true
+		return successReply(req.ID, res)
 	}
-	return successReply(req.ID, toolsCallResult{
-		Content: []ContentPart{{Type: "text", Text: string(out)}},
-	})
+	res.Content = []ContentPart{{Type: "text", Text: string(out)}}
+	if structured && json.Valid(out) {
+		res.StructuredContent = out
+	}
+	return successReply(req.ID, res)
 }
 
 func successReply(id json.RawMessage, result any) rpcMessage {
@@ -255,7 +409,7 @@ func successReply(id json.RawMessage, result any) rpcMessage {
 }
 
 func errorReply(id json.RawMessage, code int, message, detail string) rpcMessage {
-	e := &rpcError{Code: code, Message: message}
+	e := &RPCError{Code: code, Message: message}
 	if detail != "" {
 		e.Data, _ = json.Marshal(map[string]string{"detail": detail})
 	}

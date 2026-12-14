@@ -2,7 +2,9 @@ package okf
 
 import (
 	"context"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/YasserCR/galdor/pkg/memory"
 )
@@ -122,5 +124,110 @@ func TestNewSearchTool(t *testing.T) {
 		if h.Type != "Metric" {
 			t.Fatalf("type filter via tool leaked %q", h.Type)
 		}
+	}
+}
+
+// lifecycleStore indexes a small bundle that covers every status, trust
+// tier and staleness case, with "ledger" in every body.
+func lifecycleStore(t *testing.T) *Store {
+	t.Helper()
+	b := loadMap(t, map[string]string{
+		"index.md": "---\nokf_version: \"0.3\"\n---\n",
+		"stable.md": "---\ntype: Note\ngenerated: { by: a/1, at: \"2026-06-01T00:00:00Z\" }\n" +
+			"verified: { by: \"human:ana\", at: \"2026-06-02T00:00:00Z\" }\n---\nledger stable",
+		"draft.md": "---\ntype: Note\nstatus: draft\n" +
+			"verified: { by: \"process:nightly\", at: \"2026-06-02T00:00:00Z\" }\n---\nledger draft",
+		"old.md": "---\ntype: Note\nstatus: deprecated\nsuperseded_by: stable.md\n---\nledger old",
+		"odd.md": "---\ntype: Note\nstatus: archived\n---\nledger odd",
+		// A human review that predates the last change does not count.
+		"rewritten.md": "---\ntype: Note\ngenerated: { by: a/1, at: \"2026-06-05T00:00:00Z\" }\n" +
+			"verified: { by: \"human:ana\", at: \"2026-06-02T00:00:00Z\" }\n" +
+			"stale_after: \"2026-07-01T00:00:00Z\"\n---\nledger rewritten",
+		"broken_stale.md": "---\ntype: Note\nstale_after: next quarter\n---\nledger broken",
+	})
+	s, err := NewStore(context.Background(), ChunkConcepts(b.Documents()))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	s.Now = func() time.Time { return time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func retrieveIDs(t *testing.T, s memory.Store, filter map[string]string) []string {
+	t.Helper()
+	res, err := s.Retrieve(context.Background(), memory.Query{Text: "ledger", K: 20, Filter: filter})
+	if err != nil {
+		t.Fatalf("Retrieve: %v", err)
+	}
+	ids := make([]string, 0, len(res))
+	for _, r := range res {
+		ids = append(ids, r.Chunk.Metadata[MetaConceptID])
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func TestStore_LifecycleFilters(t *testing.T) {
+	s := lifecycleStore(t)
+	cases := []struct {
+		name   string
+		filter map[string]string
+		want   []string
+	}{
+		{"current", map[string]string{FilterCurrent: "true"}, []string{"broken_stale", "draft", "rewritten", "stable"}},
+		{"status", map[string]string{MetaStatus: "deprecated"}, []string{"old"}},
+		{"human", map[string]string{FilterMinTrust: string(TrustHumanReviewed)}, []string{"stable"}},
+		{"machine", map[string]string{FilterMinTrust: string(TrustMachineConfirmed)}, []string{"draft", "stable"}},
+		{"fresh", map[string]string{FilterFresh: "true"}, []string{"draft", "odd", "old", "rewritten", "stable"}},
+	}
+	for _, c := range cases {
+		if got := retrieveIDs(t, s, c.filter); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	// Past its stale_after, the rewritten concept is no longer fresh.
+	s.Now = func() time.Time { return time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC) }
+	if got := retrieveIDs(t, s, map[string]string{FilterFresh: "true"}); slices.Contains(got, "rewritten") {
+		t.Fatalf("stale concept kept: %v", got)
+	}
+}
+
+func TestStore_TagWithCommaIsOneTag(t *testing.T) {
+	b := loadMap(t, map[string]string{
+		"a.md": "---\ntype: Note\ntags: \"finance, revenue\"\n---\nledger",
+	})
+	s, err := NewStore(context.Background(), ChunkConcepts(b.Documents()))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if got := retrieveIDs(t, s, map[string]string{FilterTag: "finance"}); len(got) != 0 {
+		t.Fatalf("a scalar tag must not split at commas, got %v", got)
+	}
+	if got := retrieveIDs(t, s, map[string]string{FilterTag: "finance, revenue"}); len(got) != 1 {
+		t.Fatalf("the whole tag should match, got %v", got)
+	}
+}
+
+func TestSearchTool_ReportsLifecycle(t *testing.T) {
+	tl, err := NewSearchTool(lifecycleStore(t))
+	if err != nil {
+		t.Fatalf("NewSearchTool: %v", err)
+	}
+	out, err := tl.Execute(context.Background(), SearchInput{Query: "ledger old", K: 1})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	h := out.Hits[0]
+	if h.ConceptID != "old" || h.Status != StatusDeprecated || h.SupersededBy != "stable" || h.Trust != string(TrustUnverified) {
+		t.Fatalf("hit = %+v", h)
+	}
+	out, err = tl.Execute(context.Background(), SearchInput{Query: "ledger", CurrentOnly: true, MinTrust: string(TrustHumanReviewed), K: 5})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(out.Hits) != 1 || out.Hits[0].ConceptID != "stable" {
+		t.Fatalf("filtered hits = %+v", out.Hits)
 	}
 }

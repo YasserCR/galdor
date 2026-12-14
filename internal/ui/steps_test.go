@@ -9,13 +9,16 @@ import (
 	"testing"
 
 	"github.com/YasserCR/galdor/internal/store"
+	"github.com/YasserCR/galdor/pkg/schema"
 )
 
 // seedStepsStore builds a store with one run that has the full
 // shape time-travel needs: a run-level span containing two graph
-// nodes, each with one provider.generate child and one of them
-// also with a tool.execute child. Captured content is included on
-// the first provider span so we exercise the "has captured" path.
+// nodes, each with one provider (chat) child and one of them also
+// with a tool child. Captured content is included on the first
+// provider span so we exercise the "has captured" path. The second
+// provider span has the shape galdor recorded before it followed the
+// GenAI semantic conventions.
 func seedStepsStore(t *testing.T) *store.Store {
 	t.Helper()
 	dir := t.TempDir()
@@ -28,10 +31,10 @@ func seedStepsStore(t *testing.T) *store.Store {
 	const runID = "run-steps"
 	spans := []store.Span{
 		{
-			SpanID: "root", TraceID: "t", Name: "galdor.graph.run", RunID: runID,
+			SpanID: "root", TraceID: "t", Name: "invoke_workflow", RunID: runID,
 			StartTimeUnixNano: 1_000_000_000, EndTimeUnixNano: 5_000_000_000,
 			StatusCode: "ok",
-			Attributes: map[string]any{"galdor.run.id": runID},
+			Attributes: map[string]any{"galdor.run.id": runID, "gen_ai.operation.name": "invoke_workflow"},
 		},
 		// Step 1: model node, with one provider call (captured) + a tool call.
 		{
@@ -43,29 +46,32 @@ func seedStepsStore(t *testing.T) *store.Store {
 		},
 		{
 			SpanID: "gen1", TraceID: "t", ParentSpanID: "node1",
-			Name: "galdor.provider.generate", RunID: runID,
+			Name: "chat claude-haiku-4-5", RunID: runID,
 			StartTimeUnixNano: 1_550_000_000, EndTimeUnixNano: 2_400_000_000,
 			StatusCode: "ok",
 			Attributes: map[string]any{
 				"galdor.run.id":              runID,
+				"gen_ai.operation.name":      "chat",
+				"gen_ai.provider.name":       "anthropic",
 				"gen_ai.request.model":       "claude-haiku-4-5",
 				"gen_ai.response.model":      "claude-haiku-4-5",
 				"gen_ai.usage.input_tokens":  float64(42),
 				"gen_ai.usage.output_tokens": float64(7),
-				"gen_ai.prompt":              `[{"role":"user","content":[{"type":"text","text":"hello there"}]}]`,
-				"gen_ai.completion":          `{"role":"assistant","content":[{"type":"text","text":"hi back"}]}`,
+				"gen_ai.input.messages":      `[{"role":"user","parts":[{"type":"text","content":"hello there"}]}]`,
+				"gen_ai.output.messages":     `[{"role":"assistant","parts":[{"type":"text","content":"hi back"}]}]`,
 			},
 		},
 		{
 			SpanID: "tool1", TraceID: "t", ParentSpanID: "node1",
-			Name: "galdor.tool.execute", RunID: runID,
+			Name: "execute_tool calculator", RunID: runID,
 			StartTimeUnixNano: 2_100_000_000, EndTimeUnixNano: 2_200_000_000,
 			StatusCode: "ok",
 			Attributes: map[string]any{
 				"galdor.run.id":                 runID,
+				"gen_ai.operation.name":         "execute_tool",
 				"gen_ai.tool.name":              "calculator",
-				"gen_ai.tool.input_size_bytes":  float64(18),
-				"gen_ai.tool.output_size_bytes": float64(5),
+				"galdor.tool.input_size_bytes":  float64(18),
+				"galdor.tool.output_size_bytes": float64(5),
 			},
 		},
 		// Step 2: tools node, one provider call WITHOUT captured content.
@@ -123,7 +129,7 @@ func TestBuildStepsView_OrderAndChildren(t *testing.T) {
 	if len(view.Steps[0].Provider) != 1 {
 		t.Errorf("step 1 provider count = %d", len(view.Steps[0].Provider))
 	}
-	if len(view.Steps[0].Tools) != 1 || view.Steps[0].Tools[0].Name != "calculator" {
+	if len(view.Steps[0].Tools) != 1 || view.Steps[0].Tools[0].Name != "calculator" || view.Steps[0].Tools[0].InputSize != 18 {
 		t.Errorf("step 1 tools = %+v", view.Steps[0].Tools)
 	}
 	// Step 1 provider call has captured content.
@@ -183,22 +189,45 @@ func TestBuildStepsView_ReplayHintWhenNoCaptures(t *testing.T) {
 
 func TestRenderTurn_FoldsToolCallsAndResults(t *testing.T) {
 	t.Parallel()
-	prompt := `[{"role":"assistant","tool_calls":[{"id":"c1","name":"add","arguments":"{\"a\":2,\"b\":3}"}]}]`
-	turns := decodePrompt(prompt)
-	if len(turns) != 1 {
-		t.Fatalf("turns = %d", len(turns))
+	c := readCaptured(map[string]any{
+		"gen_ai.input.messages": `[{"role":"assistant","parts":[{"type":"tool_call","id":"c1","name":"add","arguments":{"a":2,"b":3}}]},` +
+			`{"role":"tool","parts":[{"type":"tool_call_response","id":"c1","response":"5"}]}]`,
+	})
+	if len(c.prompt) != 2 {
+		t.Fatalf("messages = %d", len(c.prompt))
 	}
-	if !strings.Contains(turns[0].Text, "→ add(") {
-		t.Errorf("tool call not folded: %q", turns[0].Text)
+	if got := renderTurn(c.prompt[0]).Text; !strings.Contains(got, "→ add(") {
+		t.Errorf("tool call not folded: %q", got)
 	}
+	got := renderTurn(c.prompt[1]).Text
+	if !strings.Contains(got, "← result for c1") || !strings.Contains(got, "5") {
+		t.Errorf("tool result not folded: %q", got)
+	}
+}
 
-	result := `[{"role":"tool","tool_call_id":"c1","content":[{"type":"text","text":"5"}]}]`
-	turns = decodePrompt(result)
-	if !strings.Contains(turns[0].Text, "← result for c1") {
-		t.Errorf("tool result marker missing: %q", turns[0].Text)
+// TestReadCaptured_LegacyAttributes reads a run recorded before galdor
+// followed the semantic conventions.
+func TestReadCaptured_LegacyAttributes(t *testing.T) {
+	t.Parallel()
+	c := readCaptured(map[string]any{
+		"gen_ai.prompt":     `[{"role":"user","content":[{"type":"text","text":"hi"}]}]`,
+		"gen_ai.completion": `{"role":"assistant","content":[{"type":"text","text":"hello"}]}`,
+		"gen_ai.reasoning":  `["thought"]`,
+	})
+	if len(c.prompt) != 1 || c.prompt[0].Text() != "hi" {
+		t.Fatalf("prompt = %+v", c.prompt)
 	}
-	if !strings.Contains(turns[0].Text, "5") {
-		t.Errorf("tool result body missing: %q", turns[0].Text)
+	turn := renderTurn(*c.completion)
+	if turn.Text != "hello" || turn.Reasoning != "thought" {
+		t.Errorf("completion = %+v", turn)
+	}
+}
+
+func TestReadCaptured_UndecodableKeptRaw(t *testing.T) {
+	t.Parallel()
+	c := readCaptured(map[string]any{"gen_ai.input.messages": "not json"})
+	if c.promptRaw != "not json" || !c.any() {
+		t.Errorf("captured = %+v", c)
 	}
 }
 
@@ -250,12 +279,14 @@ func TestHandleRunSteps_LinkedFromRunDetail(t *testing.T) {
 	}
 }
 
-// TestRenderTurn_SurfacesReasoning verifies a thinking part lands on the
+// TestRenderTurn_SurfacesReasoning verifies a reasoning part lands on the
 // turn's Reasoning field while Text stays the clean answer.
 func TestRenderTurn_SurfacesReasoning(t *testing.T) {
 	t.Parallel()
-	completion := `{"role":"assistant","content":[{"type":"thinking","text":"let me think"},{"type":"text","text":"the answer"}]}`
-	turn := decodeCompletion(completion)
+	c := readCaptured(map[string]any{
+		"gen_ai.output.messages": `[{"role":"assistant","parts":[{"type":"reasoning","content":"let me think"},{"type":"text","content":"the answer"}]}]`,
+	})
+	turn := renderTurn(*c.completion)
 	if turn.Text != "the answer" {
 		t.Errorf("Text = %q, want %q", turn.Text, "the answer")
 	}
@@ -264,12 +295,14 @@ func TestRenderTurn_SurfacesReasoning(t *testing.T) {
 	}
 }
 
-// TestDecodeMessages_SurfacesReasoning verifies the span-detail view
+// TestRenderMessages_SurfacesReasoning verifies the span-detail view
 // pulls thinking parts into ReasoningParts, separate from TextParts.
-func TestDecodeMessages_SurfacesReasoning(t *testing.T) {
+func TestRenderMessages_SurfacesReasoning(t *testing.T) {
 	t.Parallel()
-	raw := `[{"role":"assistant","content":[{"type":"thinking","text":"reasoning"},{"type":"text","text":"answer"}]}]`
-	msgs := decodeMessages(raw)
+	msgs := renderMessages([]schema.Message{{
+		Role:    schema.RoleAssistant,
+		Content: []schema.ContentPart{schema.ThinkingPart("reasoning"), schema.TextPart("answer")},
+	}})
 	if len(msgs) != 1 {
 		t.Fatalf("messages = %d", len(msgs))
 	}

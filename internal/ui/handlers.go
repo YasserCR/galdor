@@ -598,7 +598,7 @@ func buildSpanPage(sp store.Span, runID, dbPath string) spanPageData {
 	for k := range sp.Attributes {
 		// Skip the content-capture fields here so they don't dilute
 		// the attribute table; they get their own dedicated panel.
-		if k == observability.AttrGenAIPrompt || k == observability.AttrGenAICompletion {
+		if contentKeys[k] {
 			continue
 		}
 		keys = append(keys, k)
@@ -611,49 +611,19 @@ func buildSpanPage(sp store.Span, runID, dbPath string) spanPageData {
 		})
 	}
 
-	if raw, ok := sp.Attributes[observability.AttrGenAIPrompt].(string); ok && raw != "" {
-		out.Prompt = decodeMessages(raw)
+	c := readCaptured(sp.Attributes)
+	if c.prompt != nil {
+		out.Prompt = renderMessages(c.prompt)
 	}
-	if raw, ok := sp.Attributes[observability.AttrGenAICompletion].(string); ok && raw != "" {
-		msgs := decodeMessages("[" + raw + "]")
-		if len(msgs) > 0 {
-			out.Completion = &msgs[0]
-		}
-	}
-	// Reasoning lives in its own attribute (gen_ai.completion stays clean).
-	// Attach it to the completion message so the template can show it.
-	if raw, ok := sp.Attributes[observability.AttrGenAIReasoning].(string); ok && raw != "" {
-		reasoning := decodeReasoning(raw)
-		if len(reasoning) > 0 {
-			if out.Completion == nil {
-				out.Completion = &renderedMessage{Role: "assistant"}
-			}
-			out.Completion.ReasoningParts = append(out.Completion.ReasoningParts, reasoning...)
-		}
+	if c.completion != nil {
+		out.Completion = &renderMessages([]schema.Message{*c.completion})[0]
 	}
 	return out
 }
 
-// decodeReasoning parses the JSON string array stored under
-// gen_ai.reasoning. Best-effort: malformed input yields nil.
-func decodeReasoning(raw string) []string {
-	var parts []string
-	if err := json.Unmarshal([]byte(raw), &parts); err != nil {
-		return nil
-	}
-	return parts
-}
-
-// decodeMessages parses the JSON-encoded message list that
-// InstrumentProvider stashes on the span. Best-effort: malformed
-// JSON yields an empty slice rather than an error, because the
-// detail page should still render even if the capture payload was
-// truncated or corrupted.
-func decodeMessages(raw string) []renderedMessage {
-	var msgs []schema.Message
-	if err := json.Unmarshal([]byte(raw), &msgs); err != nil {
-		return nil
-	}
+// renderMessages folds captured messages into the rows the span detail
+// page shows.
+func renderMessages(msgs []schema.Message) []renderedMessage {
 	out := make([]renderedMessage, 0, len(msgs))
 	for _, m := range msgs {
 		rm := renderedMessage{Role: string(m.Role)}
@@ -721,7 +691,7 @@ func extractExtras(sp store.Span) []spanExtra {
 	if v, ok := sp.Attributes["galdor.node.name"].(string); ok {
 		add("node", v)
 	}
-	if v, ok := sp.Attributes["galdor.provider.name"].(string); ok {
+	if v := firstString(sp.Attributes, observability.AttrGenAIProviderName, legacyAttrProvider); v != "" {
 		add("provider", v)
 	}
 	if v, ok := sp.Attributes["gen_ai.request.model"].(string); ok {

@@ -1,41 +1,51 @@
 # a2a
 
-`pkg/a2a` implements Google's Agent-to-Agent protocol — the spec for interoperability between independently-developed agents over HTTP + JSON-RPC 2.0. The model is task-centric: a client agent posts a task (`tasks/send`), the server processes it, the client polls (`tasks/get`) until the state is terminal. Discovery happens via an "Agent Card" at `/.well-known/agent.json` that advertises the agent's URL, skills, and capabilities.
+`pkg/a2a` implements the Agent2Agent (A2A) protocol, version **1.0**: how independently built agents discover each other and hand work to one another over HTTP. The package has both sides: a **Server** that exposes a galdor agent to any A2A client, and a **Client** that calls any A2A agent. It speaks the JSON-RPC binding.
 
-Supported today: agent card publishing and discovery, `tasks/send`, `tasks/get`, text-part messages, multi-turn `input-required` flow. Out of scope for now: `tasks/sendSubscribe` streaming, push notifications, file/data content parts.
+The model is task-centric. A client sends a message; the agent answers with a task that tracks the work, and the client reads the result from the task's artifacts. The client can wait for the task to finish, poll it, or stream its updates. An agent describes itself in an **Agent Card** served at `/.well-known/agent-card.json`.
+
+What's in scope: the Agent Card, `SendMessage`, `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask` and `GetExtendedAgentCard` on both sides, plus text, file, URL and data parts. The client also calls the push-notification methods. The server does not send push notifications: it answers those methods with `PushNotificationNotSupportedError`.
 
 ## Core types
 
 ```go
-type AgentCard struct {
-    Name               string
-    Description        string
-    URL                string
-    Version            string
-    Provider           *AgentProvider
-    Capabilities       AgentCapabilities
-    Skills             []AgentSkill
-    DefaultInputModes  []string
-    DefaultOutputModes []string
-}
-
-type TaskState string
-const (
-    TaskSubmitted     TaskState = "submitted"
-    TaskWorking       TaskState = "working"
-    TaskInputRequired TaskState = "input-required"
-    TaskCompleted     TaskState = "completed"
-    TaskFailed        TaskState = "failed"
-    TaskCanceled      TaskState = "canceled"
-)
-
 type Task struct {
     ID        string
-    SessionID string
-    Status    TaskStatus
+    ContextID string         // groups the tasks and messages of one conversation
+    Status    TaskStatus     // State, an optional agent Message, Timestamp
+    Artifacts []Artifact     // the task's outputs
     History   []Message
-    Artifacts []Artifact
     Metadata  map[string]any
+}
+
+type Message struct {
+    MessageID        string
+    ContextID        string
+    TaskID           string
+    Role             Role // RoleUser, RoleAgent
+    Parts            []Part
+    Metadata         map[string]any
+    Extensions       []string
+    ReferenceTaskIDs []string
+}
+
+type Artifact struct {
+    ArtifactID  string
+    Name        string
+    Description string
+    Parts       []Part
+    Metadata    map[string]any
+}
+
+// A Part holds exactly one of Text, Raw, URL or Data.
+type Part struct {
+    Text      string
+    Raw       []byte          // sent as Base64
+    URL       string
+    Data      json.RawMessage // any JSON value
+    Metadata  map[string]any
+    Filename  string
+    MediaType string
 }
 
 type Handler interface {
@@ -44,105 +54,241 @@ type Handler interface {
 type HandlerFunc func(ctx context.Context, t *Task) error
 ```
 
-Constructors for the common cases: `TextPart(s)`, `UserText(s)`, `AgentText(s)`, `Task.Append(m)`.
+Constructors: `TextPart(s)`, `FilePart(name, mediaType, bytes)`, `URLPart(url, name, mediaType)`, `DataPart(v)`, `UserText(s)`, `AgentText(s)`. `Part.Kind()` reports which content a part holds: `"text"`, `"raw"`, `"url"` or `"data"`. `Message.Text()` and `Artifact.Text()` join the text parts.
 
-## Exposing a galdor agent over A2A
+Task states:
 
-The server is an `http.Handler` so it slots into any net/http stack:
+| State | Meaning |
+|---|---|
+| `TaskStateSubmitted` | Created, not started. |
+| `TaskStateWorking` | The handler is running. |
+| `TaskStateInputRequired` | The agent waits for the client's next message. |
+| `TaskStateAuthRequired` | The agent waits for the client to authenticate. |
+| `TaskStateCompleted` | Finished. |
+| `TaskStateFailed` | Finished with an error. |
+| `TaskStateCanceled` | Canceled by a client. |
+| `TaskStateRejected` | The agent declined the task. |
+
+`State.Terminal()` reports the last four. A task in a terminal state accepts no more messages. `State.Interrupted()` reports input required and auth required.
+
+## Exposing a galdor agent
+
+The server is an `http.Handler`:
 
 ```go
 import "github.com/YasserCR/galdor/pkg/a2a"
 
 card := a2a.AgentCard{
-    Name:    "galdor-helper",
-    URL:     "https://example.com/a2a",
-    Version: "0.1",
-    Skills: []a2a.AgentSkill{
-        {ID: "qa", Name: "Q&A", Description: "answers general questions"},
-    },
+    Name:        "galdor-helper",
+    Description: "Answers questions about the product catalog.",
+    Version:     "1.0.0",
+    SupportedInterfaces: []a2a.AgentInterface{{
+        URL:             "https://agents.example.com/a2a",
+        ProtocolBinding: a2a.BindingJSONRPC,
+        ProtocolVersion: a2a.ProtocolVersion,
+    }},
+    Capabilities: a2a.AgentCapabilities{Streaming: true},
+    Skills: []a2a.AgentSkill{{
+        ID: "qa", Name: "Q&A", Description: "Answers catalog questions", Tags: []string{"catalog"},
+    }},
 }
 
 srv := a2a.NewServer(card, a2a.HandlerFunc(func(ctx context.Context, t *a2a.Task) error {
-    user := t.History[len(t.History)-1].Text()
-    answer, err := agent.Run(ctx, agentCfg, user)
+    question := t.History[len(t.History)-1].Text()
+    answer, err := agent.Run(ctx, agentCfg, question)
     if err != nil {
         return err
     }
-    t.Append(a2a.AgentText(answer))
-    t.Status.State = a2a.TaskCompleted
+    t.AddArtifact(a2a.Artifact{Name: "answer", Parts: []a2a.Part{a2a.TextPart(answer)}})
+    t.SetStatus(a2a.TaskStateCompleted, nil)
     return nil
 }))
+defer srv.Close()
 
 http.ListenAndServe(":8080", srv)
 ```
 
-Two routes are served:
+Routes:
 
 ```
-GET  /.well-known/agent.json   the AgentCard verbatim
-POST <any other path>          JSON-RPC: tasks/send, tasks/get
+GET  /.well-known/agent-card.json   the Agent Card
+POST <any other path>               JSON-RPC
 ```
 
-The user message is appended to `Task.History` before the handler runs, and the state flips to `TaskWorking`. Returning an error transitions to `TaskFailed` with the error attached to `Status.Message`. Returning nil without setting a terminal state assumes `TaskCompleted`. Setting `Status.State = TaskInputRequired` pauses the task — the client supplies the next user turn by re-posting `tasks/send` with the same `Task.ID`.
+`NewServer` publishes the card with these defaults filled in:
 
-## Consuming an external A2A agent
+- `text/plain` input and output modes when none are given;
+- empty lists for the required fields;
+- `pushNotifications: false`.
+
+The card is served with `Cache-Control: max-age=300` and an `ETag`, and a matching `If-None-Match` gets 304.
+
+### The handler
+
+The client's message is appended to `Task.History` and the state becomes working before the handler runs. Then:
+
+- `SetStatus`, `AddArtifact` and `AppendArtifact` change the task and send each change to the clients streaming it.
+- Assigning `t.Status` or `t.Artifacts` directly also works; those changes are sent when the handler returns.
+- Returning nil without a terminal or interrupted state completes the task.
+- Returning an error, or panicking, fails the task, with the error text as the status message.
+- The context is canceled when a client cancels the task or the server closes.
+
+The handler runs on a copy of the task. `GetTask` and `ListTasks` keep answering while it runs, and they see each change made through the methods above.
+
+A turn that ends in `TaskStateInputRequired` pauses the task. The client continues it with a new message that carries the task's id, and the same handler runs again with the whole history:
 
 ```go
-c := a2a.NewClient("https://other-agent.example.com")
-card, _ := c.FetchAgentCard(ctx)
-fmt.Println(card.Name, card.URL)
-
-t, _ := c.SendTask(ctx, a2a.UserText("hello"))
-for !isTerminal(t.Status.State) {
-    time.Sleep(500 * time.Millisecond)
-    t, _ = c.GetTask(ctx, t.ID, 0)
-}
-fmt.Println(t.History[len(t.History)-1].Text())
-```
-
-`SendTask` takes options: `WithTaskID(id)` (continue an existing task), `WithSessionID(id)` (group related tasks), `WithMetadata(map)`. The default `http.Client` has a 60s timeout — override with `a2a.WithHTTPClient(client)`.
-
-## Multi-turn (`input-required`)
-
-```go
-srv := a2a.NewServer(card, a2a.HandlerFunc(func(ctx context.Context, t *a2a.Task) error {
-    last := t.History[len(t.History)-1].Text()
-    if needsConfirmation(last) {
-        t.Append(a2a.AgentText("Please confirm the transfer (yes/no)."))
-        t.Status.State = a2a.TaskInputRequired
-        return nil
-    }
-    t.Append(a2a.AgentText(process(last)))
-    t.Status.State = a2a.TaskCompleted
+if needsConfirmation(last) {
+    t.SetStatus(a2a.TaskStateInputRequired, &a2a.Message{
+        Role: a2a.RoleAgent, Parts: []a2a.Part{a2a.TextPart("Confirm the transfer (yes/no).")},
+    })
     return nil
-}))
+}
 ```
 
-The client sees `state: "input-required"` in the response, presents the agent's question to the user, then resends with the same `Task.ID`:
+### Streaming and cancellation
+
+With `Capabilities.Streaming` set, `SendStreamingMessage` and `SubscribeToTask` answer with Server-Sent Events. The first event is the task. Status and artifact updates follow, in the order they happened.
+
+A `SendStreamingMessage` stream ends when the turn ends. A `SubscribeToTask` stream stays open until the task reaches a terminal state. A client that disconnects does not stop the task. Without `Streaming`, both methods answer `UnsupportedOperationError`.
+
+`CancelTask` moves the task to canceled and cancels the handler's context. A task already in a terminal state answers `TaskNotCancelableError`.
+
+`Close` cancels every running handler, ends open streams and waits for the handlers to return. After `Close`, requests that would start work fail.
+
+### Extended card and extensions
+
+Set `Capabilities.ExtendedAgentCard` and `srv.ExtendedCard` to serve `GetExtendedAgentCard`. The server returns that card to any caller, so authenticate the request in middleware.
+
+An extension marked `Required` in `Capabilities.Extensions` must be declared by the client in the `A2A-Extensions` header. A request without it gets `ExtensionSupportRequiredError`.
+
+## Calling an A2A agent
 
 ```go
-t, _ := c.SendTask(ctx, a2a.UserText("transfer $500"))
-// t.Status.State == TaskInputRequired
-// t.History[-1].Text() == "Please confirm the transfer (yes/no)."
+card, err := a2a.NewClient("https://agents.example.com").FetchAgentCard(ctx)
+if err != nil {
+    return err
+}
+c, err := a2a.NewClientFromCard(card) // the card's JSON-RPC interface and tenant
+if err != nil {
+    return err
+}
 
-t, _ = c.SendTask(ctx, a2a.UserText("yes"), a2a.WithTaskID(t.ID))
-// t.Status.State == TaskCompleted
+task, err := c.SendTask(ctx, a2a.UserText("What does the Pro plan include?"))
+if err != nil {
+    return err
+}
+for _, a := range task.Artifacts {
+    fmt.Println(a.Text())
+}
 ```
 
-The same handler runs again with the full history visible; it's the handler's job to recognize a confirmation reply and proceed.
+`NewClient(url)` takes the JSON-RPC endpoint itself. Every request carries `A2A-Version: 1.0`.
+
+`SendTask` waits until the task finishes or needs input, and returns it. Its options:
+
+| Option | Effect |
+|---|---|
+| `WithTaskID(id)` | Continue an existing task, for instance one waiting for input. |
+| `WithContextID(id)` | Start the task in an existing conversation. |
+| `WithMetadata(map)` | Attach metadata to the request. |
+| `WithReturnImmediately()` | Return the task as soon as it starts. |
+
+The other client methods:
+
+| Method | Returns |
+|---|---|
+| `SendMessage(ctx, req)` | `SendMessageResponse`: a `Task`, or a direct `Message` for agents that answer without one. |
+| `SendStreamingMessage(ctx, req)` | `iter.Seq2[StreamResponse, error]`; each event holds one of `Task`, `Message`, `StatusUpdate`, `ArtifactUpdate`. |
+| `SubscribeToTask(ctx, id)` | The same sequence, for a task already running. |
+| `GetTask(ctx, id, n)` | The task with its last `n` messages; `0` for the agent's default, negative for none. |
+| `ListTasks(ctx, req)` | A page of tasks, newest first; filter by context, state and time; pass `NextPageToken` back as `PageToken` until it is empty. |
+| `CancelTask(ctx, id)` | The canceled task. |
+| `GetExtendedAgentCard(ctx)` | The card for authenticated clients. |
+| `CreateTaskPushNotificationConfig` and the other push methods | Webhook configuration, on agents that send push notifications. |
+
+Streaming:
+
+```go
+req := a2a.SendMessageRequest{Message: a2a.UserText("Write the report")}
+for ev, err := range c.SendStreamingMessage(ctx, req) {
+    if err != nil {
+        return err
+    }
+    if u := ev.ArtifactUpdate; u != nil {
+        fmt.Print(u.Artifact.Text())
+    }
+}
+```
+
+Breaking out of the loop closes the stream without canceling the task.
+
+Client options:
+
+| Option | Effect |
+|---|---|
+| `WithHTTPClient(c)` | Replace the default client. The default times out after 60 seconds, so give streaming clients one without a `Timeout` and bound each call with its context. |
+| `WithTenant(t)` | Set the tenant sent in every request. |
+| `WithExtensions(uris...)` | Fill the `A2A-Extensions` header. |
+
+## Errors
+
+An agent's JSON-RPC error comes back as `*a2a.Error`, with `Code`, `Message` and the raw `Data`. `Reason()` returns the `google.rpc.ErrorInfo` reason:
+
+```go
+var e *a2a.Error
+if errors.As(err, &e) && e.Code == a2a.ErrCodeTaskNotFound {
+    // e.Reason() == "TASK_NOT_FOUND"
+}
+```
+
+| Code | Constant | When |
+|---|---|---|
+| -32001 | `ErrCodeTaskNotFound` | Unknown task id. |
+| -32002 | `ErrCodeTaskNotCancelable` | Cancel of a task in a terminal state. |
+| -32003 | `ErrCodePushNotificationNotSupported` | Push-notification methods on this server. |
+| -32004 | `ErrCodeUnsupportedOperation` | A message to a task in a terminal state; streaming or the extended card when the card does not declare them. |
+| -32005 | `ErrCodeContentTypeNotSupported` | A media type the agent does not accept. |
+| -32006 | `ErrCodeInvalidAgentResponse` | An agent's reply that breaks the protocol. |
+| -32007 | `ErrCodeExtendedAgentCardNotConfigured` | `ExtendedAgentCard` declared, `ExtendedCard` unset. |
+| -32008 | `ErrCodeExtensionSupportRequired` | A required extension missing from `A2A-Extensions`. |
+| -32009 | `ErrCodeVersionNotSupported` | `A2A-Version` other than 1.0. |
+| -32602 | `ErrCodeInvalidParams` | A malformed request. The detail is a `google.rpc.BadRequest` naming the field. |
+
+The server checks `A2A-Version` on every 1.0 method. A missing header means 0.3, which this server answers with -32009.
+
+## Clients of the earlier protocol
+
+The server also answers `tasks/send` and `tasks/get` in the earlier wire format, and serves the card at `/.well-known/agent.json` with its `url` field. Clients built on galdor v1.8 or earlier keep working against an upgraded server. The client speaks only 1.0, so upgrade servers before clients.
+
+The earlier Go names still compile:
+
+| Earlier name | Use instead |
+|---|---|
+| `TaskCompleted`, `TaskInputRequired`, and the other `Task*` states | `TaskStateCompleted`, `TaskStateInputRequired`, … |
+| `Task.SessionID` | `ContextID` |
+| `WithSessionID` | `WithContextID` |
+| `Part.Type` | `Kind()` |
+| `AgentCard.URL` | `SupportedInterfaces` |
+| `ErrCodeInvalidTaskState` | `ErrCodeUnsupportedOperation`, `ErrCodeTaskNotCancelable` |
+| `MethodTasksSend`, `MethodTasksGet` | `MethodSendMessage`, `MethodGetTask` |
+
+What changed for code on the earlier API:
+
+- The state constants hold the 1.0 values, such as `"TASK_STATE_COMPLETED"`. Code that compares states against string literals must use the constants.
+- `WithTaskID` only continues an existing task. An unknown id is answered with `ErrCodeTaskNotFound`; the agent assigns the ids of new tasks.
+- Continuing a task with a different context id is refused with `ErrCodeInvalidParams`.
 
 ## Gotchas
 
-- Tasks are stored in-memory keyed by ID. Single-process deployments only — a pluggable persistent store is on the roadmap.
-- JSON-RPC over HTTP always returns 200, even for protocol-level errors. The error lives in the response envelope, not the HTTP status. Real network failures still surface as non-2xx.
-- The well-known path is exactly `/.well-known/agent.json`. The Agent Card is served with `Cache-Control: no-store` so clients always see the current capabilities.
-- `Task.History` returned from `tasks/get` is a copy; mutating it on the client doesn't race with the server.
-- `GetTask`'s third argument truncates the returned history to the last n turns (`0` = full history) — useful for long-running tasks.
-- Empty `Message.Parts` is rejected with `InvalidParams`. Always include at least one `TextPart`.
-- `AgentCapabilities.Streaming` and `PushNotifications` are advertised as `false` today; the field exists so newer revisions can flip it on without an API change.
+- Tasks live in memory: a single process holds them, and they are lost on restart. At 4096 tasks the oldest finished task is evicted. When every task is still active, new tasks are refused.
+- Request bodies are capped at 4 MiB. The client refuses replies, cards and stream events over 4 MiB, and redirects to another host.
+- The JSON-RPC binding answers HTTP 200 even for errors; the error lives in the envelope.
+- Put results in artifacts. Messages are for the conversation: questions, progress, clarifications.
+- `ListTasks` and `GetTask` return every task to every caller. Put authorization in front of the server when tasks belong to different users.
 
 ## See also
 
-- [agent](agent.md), [council](council.md) — the in-process equivalents.
-- [mcp](mcp.md) — the other JSON-RPC protocol galdor speaks; different problem (tool exposure vs. agent-to-agent).
-- [provider](provider.md) — what your `Handler` typically calls.
+- [agent](agent.md), [council](council.md): in-process multi-agent.
+- [mcp](mcp.md): the other JSON-RPC protocol galdor speaks, for tools rather than agents.
+- [provider](provider.md): what a `Handler` typically calls.

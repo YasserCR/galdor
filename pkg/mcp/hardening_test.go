@@ -55,8 +55,8 @@ func (s *scriptTransport) Close() error {
 // were the reply. Both sides number ids from 1, so a server ping with
 // id 1 arriving while the client awaits its own request 1 was routed to
 // the call's channel — and since an empty Result counts as success, the
-// call returned a zero-value result. Here Initialize would "succeed"
-// with an empty protocol version.
+// call returned a zero-value result. Here Initialize's discover probe
+// would "succeed" with no server identity.
 func TestClient_ServerRequestNotTreatedAsReply(t *testing.T) {
 	tr := newScriptTransport()
 	c := NewClient(tr)
@@ -65,20 +65,24 @@ func TestClient_ServerRequestNotTreatedAsReply(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- c.Initialize(context.Background()) }()
 
-	// Learn the id the client used for its initialize request.
+	// Learn the id the client used for its discover probe.
 	var initReq rpcMessage
 	select {
 	case initReq = <-tr.sends:
 	case <-time.After(2 * time.Second):
-		t.Fatal("client never sent the initialize request")
+		t.Fatal("client never sent the discover request")
+	}
+	if initReq.Method != MethodDiscover {
+		t.Fatalf("first request = %q, want %q", initReq.Method, MethodDiscover)
 	}
 	id := string(initReq.ID)
 
 	// 1) Inject a SERVER-INITIATED REQUEST carrying the same id.
 	tr.recv <- []byte(`{"jsonrpc":"2.0","id":` + id + `,"method":"ping"}`)
-	// 2) Then the genuine initialize reply.
+	// 2) Then the genuine discover reply.
 	tr.recv <- []byte(`{"jsonrpc":"2.0","id":` + id +
-		`,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"srv","version":"9"},"capabilities":{}}}`)
+		`,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},` +
+		`"ttlMs":0,"cacheScope":"public","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"srv","version":"9"}}}}`)
 
 	select {
 	case err := <-errCh:
@@ -89,9 +93,8 @@ func TestClient_ServerRequestNotTreatedAsReply(t *testing.T) {
 		t.Fatal("Initialize did not return")
 	}
 
-	if got := c.ProtocolVersion(); got != "2024-11-05" {
-		t.Fatalf("server request was misrouted as the reply (regression of H15): protocolVersion=%q, serverInfo=%+v",
-			got, c.ServerInfo())
+	if got := c.ServerInfo().Name; got != "srv" {
+		t.Fatalf("server request was misrouted as the reply (regression of H15): serverInfo=%+v", c.ServerInfo())
 	}
 }
 

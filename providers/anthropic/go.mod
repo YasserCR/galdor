@@ -1,8 +1,8 @@
 module github.com/YasserCR/galdor/providers/anthropic
 
-go 1.25.13
+go 1.26.12
 
-require github.com/YasserCR/galdor v1.8.0
+require github.com/YasserCR/galdor v1.9.0
 
 // During development the parent module is resolved from the local
 // workspace. This replace is also respected when building this module

@@ -275,6 +275,7 @@ func TestKindForType(t *testing.T) {
 		{"", "context_length_exceeded", provider.ErrContextWindow},
 		{"", "rate_limit_exceeded", provider.ErrRateLimited},
 		{"", "invalid_api_key", provider.ErrAuth},
+		{"invalid_request_error", "invalid_api_key", provider.ErrAuth},
 		{"unknown", "unknown", nil},
 	}
 	for _, c := range cases {
