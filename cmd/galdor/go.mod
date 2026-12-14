@@ -3,17 +3,17 @@ module github.com/YasserCR/galdor/cmd/galdor
 go 1.26.12
 
 require (
-	github.com/YasserCR/galdor v1.9.0
-	github.com/YasserCR/galdor/providerset v1.9.0
+	github.com/YasserCR/galdor v1.10.0
+	github.com/YasserCR/galdor/providerset v1.10.0
 	github.com/goccy/go-yaml v1.19.2
 	go.opentelemetry.io/otel/sdk v1.48.0
 )
 
 require (
-	github.com/YasserCR/galdor/providers/anthropic v1.9.0 // indirect
-	github.com/YasserCR/galdor/providers/bedrock v1.9.0 // indirect
-	github.com/YasserCR/galdor/providers/google v1.9.0 // indirect
-	github.com/YasserCR/galdor/providers/openai v1.9.0 // indirect
+	github.com/YasserCR/galdor/providers/anthropic v1.10.0 // indirect
+	github.com/YasserCR/galdor/providers/bedrock v1.10.0 // indirect
+	github.com/YasserCR/galdor/providers/google v1.10.0 // indirect
+	github.com/YasserCR/galdor/providers/openai v1.10.0 // indirect
 	github.com/aws/aws-sdk-go-v2 v1.49.1 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.30 // indirect
 	github.com/aws/aws-sdk-go-v2/config v1.33.30 // indirect
