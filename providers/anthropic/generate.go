@@ -50,7 +50,7 @@ func (p *Provider) Generate(ctx context.Context, req provider.Request) (*provide
 			Message:  "decode response: " + err.Error(),
 		})
 	}
-	out := responseFromWire(&msg, raw)
+	out := responseFromWire(&msg, raw, wire.kinds)
 	// A json_schema request was sent as a forced tool call; surface the
 	// tool input as the message text so the caller reads JSON.
 	if rf := req.ResponseFormat; rf != nil && rf.Type == provider.ResponseFormatJSONSchema {

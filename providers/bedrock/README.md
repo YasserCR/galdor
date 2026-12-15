@@ -187,3 +187,6 @@ them when `BEDROCK_TEST_ADAPTIVE_MODEL_ID` is set.
   SDK's decoded response (the raw HTTP body isn't exposed by the SDK).
   Trace consumers get a stable, machine-readable form; the exact wire
   bytes are not preserved.
+- **No provider tools.** The Converse API runs no web search, fetch or
+  code execution for the model: a request with `ProviderTools` fails
+  with `provider.ErrUnsupported` before it is sent.

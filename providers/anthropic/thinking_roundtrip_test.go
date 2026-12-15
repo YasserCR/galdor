@@ -101,7 +101,7 @@ func TestRedactedThinking_RoundTrips(t *testing.T) {
 			{Type: "redacted_thinking", Data: "ENCRYPTED_BLOB"},
 			{Type: "text", Text: "answer"},
 		},
-	}, nil)
+	}, nil, nil)
 	var got *schema.ContentPart
 	for i := range resp.Message.Content {
 		if resp.Message.Content[i].Type == schema.ContentTypeRedactedThinking {

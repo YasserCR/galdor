@@ -12,6 +12,65 @@ metadata).
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-14
+
+### Added
+- **Provider tools: web search, URL fetch and code execution run by the
+  provider.** Declare them on `provider.Request.ProviderTools` or
+  `agent.Config.ProviderTools` by kind (`schema.ProviderToolWebSearch`,
+  `ProviderToolWebFetch`, `ProviderToolCodeExecution`), or pass the
+  provider's own declaration in `Native`. What the tools did comes back
+  in `Message.Content` as `provider_tool_call` and `provider_tool_result`
+  parts (`schema.ProviderToolContent`: input, sources, output, error,
+  container), and goes back unchanged to the provider that produced it;
+  other adapters leave it out. Cited answers carry `schema.Grounding` on
+  the text part, with byte offsets. `Usage.WebSearches` counts searches
+  where the provider reports them. `Capabilities.ProviderTools` says
+  whether an adapter runs any; a request with provider tools on one that
+  does not fails with `provider.ErrUnsupported`. See
+  [Provider tools](docs/concepts/provider-tools.md).
+  - `providers/anthropic`: web search, web fetch and code execution,
+    with the code-execution container reused across turns.
+  - `providers/openai` with `APIResponses`: web search and code
+    execution.
+  - `providers/google`: Google Search, URL context and code execution,
+    also together with function tools.
+- **`schema.StopReasonPauseTurn`.** A provider that pauses a long turn
+  reports it; the ReAct agent resumes the turn on its own, each
+  resumption counting toward `MaxIterations` and `TokenBudget`.
+- **`providers/deepseek`: a native DeepSeek adapter.** It speaks
+  DeepSeek's own Chat Completions API: thinking stays off unless
+  `Request.Reasoning` enables it, the model's thinking goes back on
+  later turns as DeepSeek requires with tools, web search and URL
+  reading run as provider tools with cited answers, and prompt cache
+  hits are reported. With function tools, web search runs through a
+  function the adapter answers with a separate search request, because
+  DeepSeek's model often skipped the search when a turn also needed a
+  function.
+- **Observability and replay know provider tools.** Provider spans
+  record `galdor.usage.web_searches`, and with content capture the
+  request's provider tools as `galdor.request.provider_tools`. Replay
+  fingerprints include provider tools; fixtures recorded without them
+  keep matching.
+
+### Changed
+- `provider.CollectStream` keeps the terminal event's content as the
+  provider ordered it when the reply has provider tool parts or cited
+  text. Other replies are assembled as before.
+- `providers/google`: synthesized function call IDs now encode the
+  call's position among the reply's parts, so `Generate` and `Stream`
+  give the same IDs for the same reply.
+- `providerset`: `deepseek` now builds `providers/deepseek` instead of
+  the OpenAI-compatible adapter. What changes for apps that already use
+  it:
+  - Thinking is off unless `Request.Reasoning` enables it. Before, no
+    thinking switch was sent, so DeepSeek's default (on) applied.
+  - A JSON schema response format is sent as JSON object output with
+    the schema in a system message, the form DeepSeek documents.
+  - The default endpoint is `https://api.deepseek.com`. A `BaseURL`
+    ending in `/v1` keeps working.
+  - Web search and URL reading are available as provider tools.
+
 ## [1.10.0] - 2026-12-14
 
 ### Added
@@ -1705,7 +1764,8 @@ First tagged release. Delivers Phases 0–10 of the roadmap, including:
 
 See [ROADMAP.md](ROADMAP.md) for the full surface delivered.
 
-[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/YasserCR/galdor/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/YasserCR/galdor/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/YasserCR/galdor/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/YasserCR/galdor/compare/v1.7.0...v1.8.0

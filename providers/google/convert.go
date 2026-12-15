@@ -53,20 +53,38 @@ func buildRequest(req provider.Request) (*generateRequest, error) {
 			}
 			out.Contents = append(out.Contents, wireContent{Role: "user", Parts: parts})
 		case schema.RoleAssistant:
-			parts, err := partsToWire(m.Content)
-			if err != nil {
-				return nil, err
-			}
-			for _, tc := range m.ToolCalls {
-				// The signature goes back on the part it came with: Gemini 3
-				// refuses the request otherwise.
-				parts = append(parts, wirePart{
+			// The signature goes back on the part it came with: Gemini 3
+			// refuses the request otherwise.
+			callPart := func(tc schema.ToolCall) wirePart {
+				return wirePart{
 					FunctionCall: &wireFunctionCall{
 						Name: tc.Name,
 						Args: tc.Arguments,
 					},
 					ThoughtSignature: tc.Signature,
-				})
+				}
+			}
+			var parts []wirePart
+			if hasGeminiBuiltinParts(m.Content) {
+				// Built-in tool parts and function calls go back in the
+				// order the reply had them.
+				each := make([][]wirePart, len(m.Content))
+				for i, p := range m.Content {
+					wp, err := partsToWire([]schema.ContentPart{p})
+					if err != nil {
+						return nil, err
+					}
+					each[i] = wp
+				}
+				parts = interleaveCalls(each, m.ToolCalls, callPart)
+			} else {
+				var err error
+				if parts, err = partsToWire(m.Content); err != nil {
+					return nil, err
+				}
+				for _, tc := range m.ToolCalls {
+					parts = append(parts, callPart(tc))
+				}
 			}
 			out.Contents = append(out.Contents, wireContent{Role: "model", Parts: parts})
 		case schema.RoleTool:
@@ -112,8 +130,22 @@ func buildRequest(req provider.Request) (*generateRequest, error) {
 		out.Tools = []wireTool{{FunctionDeclarations: decls}}
 	}
 
+	builtin, err := builtinTools(req.ProviderTools)
+	if err != nil {
+		return nil, err
+	}
+	out.Tools = append(out.Tools, builtin...)
+
 	if tc := toolConfigFromChoice(req.ToolChoice); tc != nil {
 		out.ToolConfig = tc
+	}
+	// Built-in tools combine with function calling only when their calls
+	// and responses come back as parts.
+	if len(builtin) > 0 && len(req.Tools) > 0 {
+		if out.ToolConfig == nil {
+			out.ToolConfig = &wireToolConfig{}
+		}
+		out.ToolConfig.IncludeServerSideToolInvocations = true
 	}
 
 	return out, nil
@@ -176,6 +208,12 @@ func partsToWire(parts []schema.ContentPart) ([]wirePart, error) {
 				return nil, err
 			}
 			out = append(out, wirePart{InlineData: blob})
+		case schema.ContentTypeProviderToolCall, schema.ContentTypeProviderToolResult:
+			// Built-in tool parts go back as Gemini sent them, with their
+			// thought signatures; another API's parts are left out.
+			if wp, ok := builtinWirePart(p); ok {
+				out = append(out, wp)
+			}
 		case schema.ContentTypeThinking:
 			// Reasoning parts are model output, not input: never echo
 			// them back on the request (Gemini has no inbound thought
@@ -239,12 +277,26 @@ func toolResponseJSON(text string) json.RawMessage {
 	return b
 }
 
-// synthTooID builds a stable, parseable ID for a function call coming
-// back from Gemini. The format embeds the function name so a later
-// ToolResultMessage can recover it (galdor's schema.ToolCall carries
-// both ID and Name in the assistant turn, so this is belt-and-braces).
-func synthToolID(name string, partIndex int) string {
-	return fmt.Sprintf("gfc_%d_%s", partIndex, name)
+// hasGeminiBuiltinParts reports whether content holds a built-in tool
+// part Gemini produced, which goes back in place.
+func hasGeminiBuiltinParts(content []schema.ContentPart) bool {
+	for _, p := range content {
+		if c := p.ProviderTool; c != nil && c.Provider == providerName && len(c.Raw) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// synthToolID builds a stable, parseable ID for a function call coming
+// back from Gemini. It embeds the call's position among the reply's
+// content parts and calls, which keeps IDs unique within a reply and
+// lets the turn go back in its order (interleaveCalls), and the function
+// name, so a later ToolResultMessage can recover it (galdor's
+// schema.ToolCall carries both ID and Name in the assistant turn, so
+// this is belt-and-braces).
+func synthToolID(name string, position int) string {
+	return fmt.Sprintf("gfc_%d_%s", position, name)
 }
 
 // responseFromWire collapses a non-streaming Gemini response into a
@@ -256,24 +308,7 @@ func responseFromWire(r *generateResponse, raw []byte) *provider.Response {
 	if len(r.Candidates) > 0 {
 		c := r.Candidates[0]
 		stopReason = normalizeFinishReason(c.FinishReason)
-		for i, p := range c.Content.Parts {
-			switch {
-			case p.FunctionCall != nil:
-				msg.ToolCalls = append(msg.ToolCalls, schema.ToolCall{
-					ID:        synthToolID(p.FunctionCall.Name, i),
-					Name:      p.FunctionCall.Name,
-					Arguments: p.FunctionCall.Args,
-					Signature: p.ThoughtSignature,
-				})
-			case p.Thought && p.Text != "":
-				// Thought summaries (returned only when Request.Reasoning
-				// asked for them) are surfaced as a separate thinking
-				// part. Message.Text() skips it, so the reply stays clean.
-				msg.Content = append(msg.Content, schema.ThinkingPart(p.Text))
-			case p.Text != "":
-				msg.Content = append(msg.Content, schema.TextPart(p.Text))
-			}
-		}
+		msg = candidateMessage(c.Content.Parts, c.GroundingMetadata, c.URLContextMetadata)
 	}
 
 	return &provider.Response{

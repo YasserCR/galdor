@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/YasserCR/galdor/pkg/compact"
 	"github.com/YasserCR/galdor/pkg/graph"
@@ -156,6 +157,15 @@ type Config struct {
 	// attached to each model call and the model is free to call
 	// tools.
 	Tools *tool.Registry
+
+	// ProviderTools declares tools the provider runs itself, such as web
+	// search, on every model call (provider.Request.ProviderTools). The
+	// loop does not execute them: their calls and results stay in the
+	// assistant messages. When the provider pauses a long turn
+	// (schema.StopReasonPauseTurn), the loop sends the conversation back
+	// so the model continues; each continuation counts toward
+	// MaxIterations.
+	ProviderTools []schema.ProviderTool
 
 	// Model is the model ID forwarded as provider.Request.Model.
 	// Required.
@@ -399,49 +409,73 @@ func NewReAct(cfg Config) (*graph.Runnable[State], error) {
 			}
 		}
 
-		req := provider.Request{
-			Model:         cfg.Model,
-			Messages:      s.Messages,
-			Tools:         toolDefs,
-			Temperature:   cfg.Temperature,
-			TopP:          cfg.TopP,
-			MaxTokens:     cfg.MaxTokens,
-			StopSequences: cfg.StopSequences,
-		}
-		switch {
-		case cfg.ForceToolUse && len(toolDefs) > 0:
-			req.ToolChoice = provider.ToolChoiceRequired
-		case len(toolDefs) > 0:
-			req.ToolChoice = provider.ToolChoiceAuto
-		}
+		// A provider running provider tools may pause a long turn
+		// (StopReasonPauseTurn); it continues when it gets the
+		// conversation back with the paused reply appended. Each
+		// continuation is one more model call and counts as an
+		// iteration. pausedText keeps the text of the paused replies, so
+		// FinalText holds the whole turn's answer.
+		var pausedText strings.Builder
+		for {
+			req := provider.Request{
+				Model:         cfg.Model,
+				Messages:      s.Messages,
+				Tools:         toolDefs,
+				ProviderTools: cfg.ProviderTools,
+				Temperature:   cfg.Temperature,
+				TopP:          cfg.TopP,
+				MaxTokens:     cfg.MaxTokens,
+				StopSequences: cfg.StopSequences,
+			}
+			switch {
+			case cfg.ForceToolUse && len(toolDefs) > 0:
+				req.ToolChoice = provider.ToolChoiceRequired
+			case len(toolDefs) > 0:
+				req.ToolChoice = provider.ToolChoiceAuto
+			}
 
-		var resp *provider.Response
-		var err error
-		if streaming {
-			resp, err = streamCall(ctx, cfg.Provider, req, cfg.OnStream)
-		} else {
-			resp, err = cfg.Provider.Generate(ctx, req)
+			var resp *provider.Response
+			var err error
+			if streaming {
+				resp, err = streamCall(ctx, cfg.Provider, req, cfg.OnStream)
+			} else {
+				resp, err = cfg.Provider.Generate(ctx, req)
+			}
+			if err != nil {
+				return s, fmt.Errorf("agent: model: %w", err)
+			}
+			if err := guardrail.CheckOutput(ctx, cfg.OutputGuards, resp.Message); err != nil {
+				return s, err
+			}
+			s.Messages = append(s.Messages, resp.Message)
+			s.Usage = s.Usage.Add(resp.Usage)
+			s.Iterations++
+			if resp.StopReason == schema.StopReasonPauseTurn && len(resp.Message.ToolCalls) == 0 {
+				pausedText.WriteString(resp.Message.Text())
+				s.StoppedAtBudget = cfg.TokenBudget > 0 && s.Usage.Total() >= cfg.TokenBudget
+				if s.StoppedAtBudget {
+					s.FinalText = pausedText.String()
+					return s, nil
+				}
+				if s.Iterations >= maxIter {
+					s.StoppedAtIterationCap = true
+					s.FinalText = pausedText.String()
+					return s, nil
+				}
+				continue
+			}
+			if len(resp.Message.ToolCalls) == 0 {
+				s.FinalText = pausedText.String() + resp.Message.Text()
+			} else if s.Iterations >= maxIter && len(serverCalls(s)) > 0 {
+				// Cap reached with tool calls still pending: the router will
+				// END this cycle without executing the tools. Flag the
+				// truncation and surface any text the model did produce, so
+				// callers don't read the empty FinalText as a clean answer.
+				s.StoppedAtIterationCap = true
+				s.FinalText = pausedText.String() + resp.Message.Text()
+			}
+			return s, nil
 		}
-		if err != nil {
-			return s, fmt.Errorf("agent: model: %w", err)
-		}
-		if err := guardrail.CheckOutput(ctx, cfg.OutputGuards, resp.Message); err != nil {
-			return s, err
-		}
-		s.Messages = append(s.Messages, resp.Message)
-		s.Usage = s.Usage.Add(resp.Usage)
-		s.Iterations++
-		if len(resp.Message.ToolCalls) == 0 {
-			s.FinalText = resp.Message.Text()
-		} else if s.Iterations >= maxIter && len(serverCalls(s)) > 0 {
-			// Cap reached with tool calls still pending: the router will
-			// END this cycle without executing the tools. Flag the
-			// truncation and surface any text the model did produce, so
-			// callers don't read the empty FinalText as a clean answer.
-			s.StoppedAtIterationCap = true
-			s.FinalText = resp.Message.Text()
-		}
-		return s, nil
 	}
 
 	toolsNode := func(ctx context.Context, s State) (State, error) {

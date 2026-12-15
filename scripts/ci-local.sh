@@ -13,8 +13,8 @@ CFG="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.golangci.yml"
 ROOT="$(dirname "$CFG")"
 cd "$ROOT" || exit 1
 
-TIDY_MODULES=". providers/anthropic providers/bedrock providers/google providers/openai providerset memory/sqlite memory/pgvector memory/qdrant memory/okf memory/s3vectors temporalagent examples"
-LINT_MODULES=". cmd/galdor providers/anthropic providers/bedrock providers/google providers/openai providerset memory/sqlite memory/pgvector memory/qdrant memory/okf memory/s3vectors temporalagent"
+TIDY_MODULES=". providers/anthropic providers/bedrock providers/deepseek providers/google providers/openai providerset memory/sqlite memory/pgvector memory/qdrant memory/okf memory/s3vectors temporalagent examples"
+LINT_MODULES=". cmd/galdor providers/anthropic providers/bedrock providers/deepseek providers/google providers/openai providerset memory/sqlite memory/pgvector memory/qdrant memory/okf memory/s3vectors temporalagent"
 
 failed=0
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }

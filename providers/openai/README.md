@@ -83,6 +83,17 @@ differences:
   Responses API has no stop sequences.
 - `MaxTokens` is sent as `max_output_tokens`, which the API requires to
   be at least 16.
+- Web search and code execution run as
+  [provider tools](../../docs/concepts/provider-tools.md):
+  `schema.ProviderToolWebSearch` sends `web_search`, and
+  `schema.ProviderToolCodeExecution` sends `code_interpreter` with an
+  automatic container. Each call comes back as one provider tool call
+  part, with its sources or the code's output, and goes back unchanged
+  on the next request. Citations come back as the text part's
+  `Grounding`, at byte offsets. There is no web fetch tool, and OpenAI
+  does not report a search count, so `Usage.WebSearches` stays 0. Chat
+  Completions has no provider tools: a request that declares any fails
+  with `provider.ErrUnsupported`.
 
 OpenAI-compatible servers mostly implement Chat Completions only, so
 keep the default when `BaseURL` points elsewhere. With `providerset`,

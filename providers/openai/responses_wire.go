@@ -43,6 +43,31 @@ type respItem struct {
 	// reasoning. Summary is always sent, even empty: the API requires it.
 	Summary          *[]respSummary `json:"summary,omitempty"`
 	EncryptedContent string         `json:"encrypted_content,omitempty"`
+
+	// raw is the item as the API sent it. An item with raw set is sent
+	// as is: a built-in tool's item goes back unchanged.
+	raw json.RawMessage
+}
+
+// UnmarshalJSON keeps the item's raw form alongside its decoded fields.
+func (it *respItem) UnmarshalJSON(data []byte) error {
+	type plain respItem
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*it = respItem(v)
+	it.raw = append(json.RawMessage(nil), data...)
+	return nil
+}
+
+// MarshalJSON sends an item that carries its raw form as is.
+func (it respItem) MarshalJSON() ([]byte, error) {
+	if len(it.raw) > 0 {
+		return it.raw, nil
+	}
+	type plain respItem
+	return json.Marshal(plain(it))
 }
 
 type respContent struct {
@@ -50,6 +75,9 @@ type respContent struct {
 	Text     string `json:"text,omitempty"`
 	ImageURL string `json:"image_url,omitempty"`
 	Refusal  string `json:"refusal,omitempty"`
+
+	// Annotations are an output_text's citations.
+	Annotations json.RawMessage `json:"annotations,omitempty"`
 }
 
 type respSummary struct {
@@ -62,6 +90,19 @@ type respTool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters"`
+
+	// native is a built-in tool's declaration, sent in place of the
+	// fields above.
+	native json.RawMessage
+}
+
+// MarshalJSON sends a built-in tool's declaration as is.
+func (t respTool) MarshalJSON() ([]byte, error) {
+	if len(t.native) > 0 {
+		return t.native, nil
+	}
+	type plain respTool
+	return json.Marshal(plain(t))
 }
 
 type respText struct {

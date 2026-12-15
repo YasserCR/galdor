@@ -3,8 +3,8 @@ module github.com/YasserCR/galdor/memory/okf
 go 1.26.12
 
 require (
-	github.com/YasserCR/galdor v1.10.0
-	github.com/YasserCR/galdor/memory/sqlite v1.10.0
+	github.com/YasserCR/galdor v1.11.0
+	github.com/YasserCR/galdor/memory/sqlite v1.11.0
 	go.yaml.in/yaml/v3 v3.0.6
 )
 

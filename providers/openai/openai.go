@@ -136,6 +136,7 @@ func (p *Provider) Capabilities() provider.Capabilities {
 		PromptCaching:    false,
 		VisionInput:      true,
 		Reasoning:        true,
+		ProviderTools:    p.api == APIResponses,
 		MaxContextTokens: 128_000,
 	}
 }

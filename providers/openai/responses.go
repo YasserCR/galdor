@@ -107,6 +107,12 @@ func buildResponsesRequest(req provider.Request, stream bool) (*respRequest, err
 			Parameters:  t.Schema,
 		})
 	}
+	builtin, include, err := builtinTools(req.ProviderTools)
+	if err != nil {
+		return nil, err
+	}
+	out.Tools = append(out.Tools, builtin...)
+	out.Include = append(out.Include, include...)
 	if tc := toolChoiceToWire(req.ToolChoice); tc != nil {
 		out.ToolChoice = tc
 	}
@@ -162,10 +168,33 @@ func messageToItems(m schema.Message) ([]respItem, error) {
 	case schema.RoleAssistant:
 		var items []respItem
 		var text strings.Builder
+		// flush sends the text gathered so far as one assistant message,
+		// so text and the items around it keep their order.
+		flush := func() error {
+			if text.Len() == 0 {
+				return nil
+			}
+			raw, err := json.Marshal(text.String())
+			if err != nil {
+				return err
+			}
+			items = append(items, respItem{Role: "assistant", Content: raw})
+			text.Reset()
+			return nil
+		}
 		for _, p := range m.Content {
 			switch p.Type {
 			case schema.ContentTypeText:
 				text.WriteString(p.Text)
+			case schema.ContentTypeProviderToolCall, schema.ContentTypeProviderToolResult:
+				// Only items this API produced go back; another API's
+				// are left out.
+				if it, ok := builtinItem(p); ok {
+					if err := flush(); err != nil {
+						return nil, err
+					}
+					items = append(items, it)
+				}
 			case schema.ContentTypeThinking:
 				// Only reasoning this API produced can be replayed:
 				// it carries the encrypted content as its signature.
@@ -176,6 +205,9 @@ func messageToItems(m schema.Message) ([]respItem, error) {
 				if p.Text != "" {
 					summary = append(summary, respSummary{Type: "summary_text", Text: p.Text})
 				}
+				if err := flush(); err != nil {
+					return nil, err
+				}
 				items = append(items, respItem{
 					Type:             "reasoning",
 					Summary:          &summary,
@@ -183,12 +215,8 @@ func messageToItems(m schema.Message) ([]respItem, error) {
 				})
 			}
 		}
-		if text.Len() > 0 {
-			raw, err := json.Marshal(text.String())
-			if err != nil {
-				return nil, err
-			}
-			items = append(items, respItem{Role: "assistant", Content: raw})
+		if err := flush(); err != nil {
+			return nil, err
 		}
 		for _, tc := range m.ToolCalls {
 			items = append(items, respItem{
@@ -259,7 +287,16 @@ func responseFromResponses(r *respResponse) *provider.Response {
 	msg := schema.Message{Role: schema.RoleAssistant}
 	refused := false
 	var text strings.Builder
+	// A reply with built-in tool items or citations keeps each part in
+	// output order; any other keeps its text as one part.
+	structured := hasBuiltinContent(r.Output)
+	if structured {
+		msg.Content, refused = orderedContent(r.Output)
+	}
 	for i := range r.Output {
+		if structured && r.Output[i].Type != "function_call" {
+			continue
+		}
 		it := &r.Output[i]
 		switch it.Type {
 		case "reasoning":

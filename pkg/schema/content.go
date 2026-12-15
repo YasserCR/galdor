@@ -27,6 +27,16 @@ const (
 	// turn so a Reasoning+tools loop can continue. Like ContentTypeThinking,
 	// it is ignored by Message.Text().
 	ContentTypeRedactedThinking ContentType = "redacted_thinking"
+
+	// ContentTypeProviderToolCall records a call the model made to a
+	// provider tool (see ProviderTool), which the provider ran itself.
+	// The call is in ProviderTool. Message.Text() ignores it.
+	ContentTypeProviderToolCall ContentType = "provider_tool_call"
+
+	// ContentTypeProviderToolResult records what a provider tool
+	// returned. The result is in ProviderTool. Message.Text() ignores
+	// it.
+	ContentTypeProviderToolResult ContentType = "provider_tool_result"
 )
 
 // ContentPart is a single fragment of a Message's body. A Message can carry
@@ -47,6 +57,15 @@ type ContentPart struct {
 	// echoed back verbatim on a follow-up turn. Populated only on
 	// ContentTypeThinking parts; empty otherwise.
 	Signature string `json:"signature,omitempty"`
+
+	// ProviderTool is populated when Type is ContentTypeProviderToolCall
+	// or ContentTypeProviderToolResult.
+	ProviderTool *ProviderToolContent `json:"provider_tool,omitempty"`
+
+	// Grounding lists the sources a provider cited for this text, when
+	// Type is ContentTypeText and a provider tool such as web search
+	// supplied them. nil for text without citations.
+	Grounding *Grounding `json:"grounding,omitempty"`
 }
 
 // ImageContent describes an image attachment. Provide either URL or Data;

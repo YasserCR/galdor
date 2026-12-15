@@ -50,7 +50,6 @@ func (p *Provider) Stream(ctx context.Context, req provider.Request) (provider.S
 	return &streamReader{
 		body:    resp.Body,
 		scanner: newSSEScanner(resp.Body),
-		toolIdx: map[string]int{},
 	}, nil
 }
 
@@ -62,7 +61,6 @@ func (p *Provider) Stream(ctx context.Context, req provider.Request) (provider.S
 type streamReader struct {
 	body       io.ReadCloser
 	scanner    *sseScanner
-	toolIdx    map[string]int // function name -> running part index for ID synthesis
 	model      string
 	usage      schema.Usage
 	stopReason schema.StopReason
@@ -76,11 +74,71 @@ type streamReader struct {
 	// ride the terminal MessageStop as a thinking part; the live stream
 	// stays clean (thought parts are not forwarded as content).
 	reasoning strings.Builder
+
+	// parts keeps every streamed part, consecutive text joined, and
+	// grounding and urlContext the latest metadata. When the reply holds
+	// built-in tool parts or metadata, the terminal message is rebuilt
+	// from them as a non-streamed reply's would be.
+	parts      []wirePart
+	grounding  *wireGrounding
+	urlContext *wireURLContext
+}
+
+// keep records a streamed part, joining text to the text before it.
+func (r *streamReader) keep(p wirePart) {
+	if p.Text != "" && p.FunctionCall == nil && p.raw != nil {
+		if n := len(r.parts); n > 0 {
+			last := &r.parts[n-1]
+			if last.Text != "" && last.Thought == p.Thought && last.FunctionCall == nil {
+				last.Text += p.Text
+				return
+			}
+		}
+		r.parts = append(r.parts, wirePart{Text: p.Text, Thought: p.Thought})
+		return
+	}
+	if p.Text == "" && p.FunctionCall == nil && p.ExecutableCode == nil && p.CodeExecutionResult == nil &&
+		p.ToolCall == nil && p.ToolResponse == nil {
+		return
+	}
+	r.parts = append(r.parts, p)
+}
+
+// position is the place of the function call just kept among the
+// content parts and calls the terminal message will hold, as
+// candidateMessage counts them.
+func (r *streamReader) position() int {
+	n := 0
+	for _, p := range r.parts[:len(r.parts)-1] {
+		if _, ok := builtinPart(p); ok || p.FunctionCall != nil || p.Text != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// structured reports whether the reply holds built-in tool parts or
+// grounding metadata.
+func (r *streamReader) structured() bool {
+	if r.grounding != nil || r.urlContext != nil {
+		return true
+	}
+	for _, p := range r.parts {
+		if p.ExecutableCode != nil || p.CodeExecutionResult != nil || p.ToolCall != nil || p.ToolResponse != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // stopMessage builds the terminal assistant Message carrying any
 // accumulated reasoning, or nil when none was streamed.
 func (r *streamReader) stopMessage() *schema.Message {
+	if r.structured() {
+		msg := candidateMessage(r.parts, r.grounding, r.urlContext)
+		msg.ToolCalls = nil // they rode the tool call deltas
+		return &msg
+	}
 	if r.reasoning.Len() == 0 {
 		return nil
 	}
@@ -213,13 +271,18 @@ func (r *streamReader) handleFrame(f *generateResponse) {
 		return
 	}
 	c := f.Candidates[0]
+	if c.GroundingMetadata != nil {
+		r.grounding = c.GroundingMetadata
+	}
+	if c.URLContextMetadata != nil {
+		r.urlContext = c.URLContextMetadata
+	}
 	for _, p := range c.Content.Parts {
+		r.keep(p)
 		switch {
 		case p.FunctionCall != nil:
 			r.calledTool = true
-			idx := r.toolIdx[p.FunctionCall.Name]
-			r.toolIdx[p.FunctionCall.Name] = idx + 1
-			id := synthToolID(p.FunctionCall.Name, idx)
+			id := synthToolID(p.FunctionCall.Name, r.position())
 			r.pending = append(r.pending, provider.Event{
 				Type: provider.EventToolCallDelta,
 				ToolCallDelta: &provider.ToolCallDelta{

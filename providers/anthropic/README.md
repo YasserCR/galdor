@@ -56,6 +56,17 @@ func main() {
 - Vision via `image` content blocks (URL or base64 inline data).
 - Prompt caching hints (`schema.EphemeralCache()`) attached to the last
   block of the carrier message.
+- Web search, web fetch and code execution as
+  [provider tools](../../docs/concepts/provider-tools.md):
+  `schema.ProviderToolWebSearch` sends `web_search_20250305`,
+  `schema.ProviderToolWebFetch` sends `web_fetch_20250910`, and
+  `schema.ProviderToolCodeExecution` sends `code_execution_20250825`;
+  set `Native` for another version or for options such as `max_uses`.
+  Calls and results come back as provider tool parts and go back
+  unchanged; citations come back as the text part's `Grounding`.
+  `pause_turn` maps to `schema.StopReasonPauseTurn`, and the reply's
+  code-execution container is reused on the next request.
+  `Usage.WebSearches` counts the searches.
 - Error normalization: 401/403 → `provider.ErrAuth`, 429 →
   `provider.ErrRateLimited` with `RetryAfter`, 5xx → `provider.ErrServer`,
   4xx → `provider.ErrInvalidRequest`. Streaming `event: error` frames

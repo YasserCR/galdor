@@ -13,6 +13,7 @@ import (
 	"github.com/YasserCR/galdor/pkg/provider"
 	"github.com/YasserCR/galdor/providers/anthropic"
 	"github.com/YasserCR/galdor/providers/bedrock"
+	"github.com/YasserCR/galdor/providers/deepseek"
 	"github.com/YasserCR/galdor/providers/google"
 	"github.com/YasserCR/galdor/providers/openai"
 
@@ -24,7 +25,7 @@ import (
 type Config struct {
 	// Provider names the backend to construct. Native adapters:
 	//
-	//   "anthropic" | "openai" | "google" | "bedrock"
+	//   "anthropic" | "openai" | "google" | "bedrock" | "deepseek"
 	//
 	// "openai-responses" is providers/openai over the Responses API
 	// (openai.APIResponses), for OpenAI models that need it to combine
@@ -33,14 +34,13 @@ type Config struct {
 	// OpenAI-compatible aliases (resolve to providers/openai with a
 	// preset BaseURL):
 	//
-	//   "groq" | "together" | "mistral" | "minimax" | "deepseek"
-	//   | "vllm" | "ollama"
+	//   "groq" | "together" | "mistral" | "minimax" | "vllm" | "ollama"
 	//
 	// The value is case-insensitive and trimmed.
 	Provider string
 
 	// APIKey authenticates against the chosen backend. Required for
-	// anthropic, openai, google and the OpenAI-compatible hosted
+	// anthropic, openai, google, deepseek and the OpenAI-compatible hosted
 	// aliases. Ignored by bedrock (which uses the AWS credential
 	// chain) and by vllm/ollama when blank (a placeholder is
 	// substituted so providers/openai's required-key check passes).
@@ -90,6 +90,13 @@ func New(cfg Config) (provider.Provider, error) {
 
 	case "google":
 		return google.New(google.Config{
+			APIKey:     cfg.APIKey,
+			BaseURL:    cfg.BaseURL,
+			HTTPClient: cfg.HTTPClient,
+		})
+
+	case "deepseek":
+		return deepseek.New(deepseek.Config{
 			APIKey:     cfg.APIKey,
 			BaseURL:    cfg.BaseURL,
 			HTTPClient: cfg.HTTPClient,

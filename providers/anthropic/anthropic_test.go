@@ -782,7 +782,7 @@ func TestResponseFromWire_KeepsSignedEmptyThinking(t *testing.T) {
 		{Type: "thinking", Thinking: "", Signature: "sig"},
 		{Type: "thinking", Thinking: "", Signature: ""},
 		{Type: "text", Text: "hi"},
-	}}, nil)
+	}}, nil, nil)
 	if len(resp.Message.Content) != 2 || resp.Message.Content[0].Type != schema.ContentTypeThinking ||
 		resp.Message.Content[0].Signature != "sig" {
 		t.Errorf("Content = %+v, want the signed thinking block then the text", resp.Message.Content)

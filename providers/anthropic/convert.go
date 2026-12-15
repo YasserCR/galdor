@@ -137,6 +137,15 @@ func buildRequest(req provider.Request, stream bool) (*messageRequest, error) {
 			})
 		}
 	}
+	declared, kinds, err := serverTools(req.ProviderTools)
+	if err != nil {
+		return nil, err
+	}
+	out.Tools = append(out.Tools, declared...)
+	out.kinds = kinds
+	if len(declared) > 0 {
+		out.Container = lastContainer(req.Messages)
+	}
 
 	noForcedTool := forcedToolChoiceUnsupported(req.Model)
 	if tc := toolChoiceToWire(req.ToolChoice); tc != nil {
@@ -246,7 +255,17 @@ func partsToWire(parts []schema.ContentPart, cc *schema.CacheControl) ([]wireCon
 			if strings.TrimSpace(p.Text) == "" {
 				continue
 			}
-			out = append(out, wireContentBlock{Type: "text", Text: p.Text})
+			block := wireContentBlock{Type: "text", Text: p.Text}
+			// Citations go back as the API sent them, with their
+			// encrypted index; another API's citations are left out.
+			if g := p.Grounding; g != nil && g.Provider == providerName && len(g.Raw) > 0 {
+				block.Citations = g.Raw
+			}
+			out = append(out, block)
+		case schema.ContentTypeProviderToolCall, schema.ContentTypeProviderToolResult:
+			if block, ok := providerToolToWire(p); ok {
+				out = append(out, block)
+			}
 		case schema.ContentTypeImage:
 			if p.Image == nil {
 				return nil, fmt.Errorf("%w: image part with nil Image", provider.ErrInvalidRequest)
@@ -358,9 +377,33 @@ func extractStructuredOutput(resp *provider.Response, schemaName string) *provid
 	return resp
 }
 
-func responseFromWire(r *messageResponse, raw []byte) *provider.Response {
+func responseFromWire(r *messageResponse, raw []byte, declared map[string]schema.ProviderToolKind) *provider.Response {
+	container := ""
+	if r.Container != nil {
+		container = r.Container.ID
+	}
+	return &provider.Response{
+		Message:     messageFromWire(r.Content, declared, container),
+		StopReason:  normalizeStopReason(r.StopReason),
+		Usage:       usageFromWire(r.Usage),
+		Model:       r.Model,
+		ID:          r.ID,
+		ProviderRaw: raw,
+	}
+}
+
+// messageFromWire builds the assistant message from a response's content
+// blocks, in their order. declared maps the request's server tools to
+// their kinds; container is the code execution sandbox the response
+// used, if any.
+func messageFromWire(blocks []wireContentBlock, declared map[string]schema.ProviderToolKind, container string) schema.Message {
 	msg := schema.Message{Role: schema.RoleAssistant}
-	for _, b := range r.Content {
+	dec := newContentDecoder(declared, container)
+	for _, b := range blocks {
+		if part, ok := dec.part(b); ok {
+			msg.Content = append(msg.Content, part)
+			continue
+		}
 		switch b.Type {
 		case "text":
 			if b.Text != "" {
@@ -398,23 +441,20 @@ func responseFromWire(r *messageResponse, raw []byte) *provider.Response {
 			}
 		}
 	}
-	return &provider.Response{
-		Message:     msg,
-		StopReason:  normalizeStopReason(r.StopReason),
-		Usage:       usageFromWire(r.Usage),
-		Model:       r.Model,
-		ID:          r.ID,
-		ProviderRaw: raw,
-	}
+	return msg
 }
 
 func usageFromWire(u wireUsage) schema.Usage {
-	return schema.Usage{
+	out := schema.Usage{
 		InputTokens:         u.InputTokens,
 		OutputTokens:        u.OutputTokens,
 		CacheCreationTokens: u.CacheCreationInputTokens,
 		CacheReadTokens:     u.CacheReadInputTokens,
 	}
+	if u.ServerToolUse != nil {
+		out.WebSearches = u.ServerToolUse.WebSearchRequests
+	}
+	return out
 }
 
 func normalizeStopReason(s string) schema.StopReason {
@@ -429,6 +469,8 @@ func normalizeStopReason(s string) schema.StopReason {
 		return schema.StopReasonStopSequence
 	case "refusal":
 		return schema.StopReasonRefusal
+	case "pause_turn":
+		return schema.StopReasonPauseTurn
 	case "":
 		return ""
 	default:

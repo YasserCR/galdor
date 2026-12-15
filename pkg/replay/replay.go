@@ -70,13 +70,18 @@ type RecordedCall struct {
 	// carried. Also folded into the fingerprint.
 	ToolChoice provider.ToolChoice `json:"tool_choice,omitempty"`
 
+	// ProviderTools are the provider tools the original Request
+	// declared. Folded into the fingerprint when set, so a recording
+	// made without them still matches the requests it matched before.
+	ProviderTools []schema.ProviderTool `json:"provider_tools,omitempty"`
+
 	// Response is the answer the real provider returned.
 	Response *provider.Response `json:"response"`
 }
 
 // Fingerprint returns a stable hash of the matching-relevant parts of
 // the recorded call: the prompt, the tool set, the tool-choice
-// constraint and the target model. Two RecordedCall values with the
+// constraint, the provider tools and the target model. Two RecordedCall values with the
 // same matching surface produce the same fingerprint; small
 // reorderings inside maps don't change it because the canonical JSON
 // encoder sorts keys.
@@ -85,7 +90,7 @@ type RecordedCall struct {
 // JSON-encoded, which propagates out as a mismatch rather than
 // collapsing distinct prompts onto a shared empty value.
 func (r RecordedCall) Fingerprint() (string, error) {
-	return fingerprint(r.Model, r.Prompt, r.Tools, r.ToolChoice)
+	return fingerprint(r.Model, r.Prompt, r.Tools, r.ToolChoice, r.ProviderTools)
 }
 
 // Recording is a versioned bundle of recorded calls, ready to be
@@ -287,6 +292,10 @@ type fingerprintEnvelope struct {
 	Messages   []schema.Message    `json:"messages"`
 	Tools      []schema.ToolDef    `json:"tools"`
 	ToolChoice provider.ToolChoice `json:"tool_choice"`
+	// ProviderTools is omitted when empty, which keeps the fingerprint
+	// of a request without provider tools what it was before they
+	// existed.
+	ProviderTools []schema.ProviderTool `json:"provider_tools,omitempty"`
 }
 
 // fingerprint produces a deterministic SHA-256 over the canonical JSON
@@ -297,12 +306,13 @@ type fingerprintEnvelope struct {
 // A marshal error is returned rather than swallowed: distinct failing
 // inputs must not both collapse to a shared empty fingerprint and
 // false-match.
-func fingerprint(model string, msgs []schema.Message, tools []schema.ToolDef, choice provider.ToolChoice) (string, error) {
+func fingerprint(model string, msgs []schema.Message, tools []schema.ToolDef, choice provider.ToolChoice, ptools []schema.ProviderTool) (string, error) {
 	raw, err := json.Marshal(fingerprintEnvelope{
-		Model:      model,
-		Messages:   normalizeMessages(msgs),
-		Tools:      tools,
-		ToolChoice: choice,
+		Model:         model,
+		Messages:      normalizeMessages(msgs),
+		Tools:         tools,
+		ToolChoice:    choice,
+		ProviderTools: ptools,
 	})
 	if err != nil {
 		return "", fmt.Errorf("replay: marshal fingerprint surface: %w", err)
@@ -331,7 +341,7 @@ func normalizeMessages(msgs []schema.Message) []schema.Message {
 // fingerprintRequest fingerprints an incoming Request using the same
 // surface as RecordedCall.Fingerprint.
 func fingerprintRequest(req provider.Request) (string, error) {
-	return fingerprint(req.Model, req.Messages, req.Tools, req.ToolChoice)
+	return fingerprint(req.Model, req.Messages, req.Tools, req.ToolChoice, req.ProviderTools)
 }
 
 // short returns the first 12 chars of a fingerprint for log lines.

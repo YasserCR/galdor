@@ -6,9 +6,10 @@
 
 ```go
 type Config struct {
-    Provider provider.Provider   // required
-    Tools    *tool.Registry      // optional
-    Model    string              // required
+    Provider      provider.Provider     // required
+    Tools         *tool.Registry        // optional
+    ProviderTools []schema.ProviderTool // optional: web search, fetch, code the provider runs
+    Model         string                // required
 
     MaxIterations int             // default 10
     Temperature   *float64
@@ -245,6 +246,19 @@ A denied call does not run. The model receives a tool result that says it was de
 
 Set `OnStream` to stream each model call, when the provider supports it, and receive every `provider.Event` as it arrives: text deltas, tool-call deltas, start and stop. The reply is assembled from the events afterwards, so `OutputGuards` vet it only after its text has been passed on. With a provider that does not stream, `OnStream` is not called and the loop uses `Generate`.
 
+### 11. Let the provider search the web or run code
+
+`ProviderTools` declares tools the provider runs on its own servers, such as web search. Every model call in the run carries them, next to `Tools`. When the provider pauses a long turn (`schema.StopReasonPauseTurn`), the loop resumes it on its own; each resumption counts toward `MaxIterations` and `TokenBudget`. See [Provider tools](provider-tools.md).
+
+```go
+a, err := agent.NewReAct(agent.Config{
+    Provider:      p,
+    Model:         "claude-haiku-5-5",
+    Tools:         registry,
+    ProviderTools: []schema.ProviderTool{{Kind: schema.ProviderToolWebSearch}},
+})
+```
+
 ## From the CLI (`galdor cast`)
 
 You can run a ReAct agent without writing Go: `galdor cast <agent.yaml> "<input>"` maps a YAML *agent block* to `agent.Config` and runs it.
@@ -285,6 +299,7 @@ See [`examples/cast-agent`](../../examples/cast-agent/) for a complete file.
 
 - [Graph](graph.md) — everything you can do to a `*Runnable[S]` works here too.
 - [Provider](provider.md) — the `Provider` your agent talks to.
+- [Provider tools](provider-tools.md) — web search, fetch and code execution run by the provider.
 - [Tool](tool.md) — building and registering tools.
 - [Guardrail](guardrail.md) — the guards you can pass via `Config.InputGuards` / `OutputGuards`.
 - [Multi-agent pattern](../patterns/multi-agent.md) — when one ReAct is not enough.

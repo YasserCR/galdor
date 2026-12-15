@@ -76,6 +76,18 @@ func main() {
   `thinkingBudget`, the Gemini 2.5 control. When both are set, `Effort`
   wins. Thinking tokens count against `MaxTokens`, so leave room for them.
 
+- Google Search, URL context and code execution as
+  [provider tools](../../docs/concepts/provider-tools.md):
+  `schema.ProviderToolWebSearch` sends `googleSearch`,
+  `schema.ProviderToolWebFetch` sends `urlContext`, and
+  `schema.ProviderToolCodeExecution` sends `codeExecution`. Search
+  grounding comes back as the text part's `Grounding`, at byte offsets.
+  With function tools in the same request, the adapter sends
+  `toolConfig.includeServerSideToolInvocations`, which Gemini requires
+  for the pair; the reply's parts then keep Gemini's order on the way
+  back. Gemini does not report a search count, so `Usage.WebSearches`
+  stays 0.
+
 ## What it does not cover yet
 
 - **Vertex AI**: the GCP-authenticated surface (`{region}-aiplatform.googleapis.com/v1`)
@@ -85,9 +97,6 @@ func main() {
 - **Cached content**: callers can construct a `CachedContent` resource
   out-of-band and pass its name through `Request.Metadata`, but the
   adapter doesn't yet manage the resource lifecycle.
-- **Grounding / search / code execution**: Gemini-specific tool types
-  that don't fit the `schema.ToolDef` shape; tracked for a future
-  schema extension.
 - **Safety settings overrides**: defaults apply (BLOCK_MEDIUM_AND_ABOVE).
   A future ADR may add a `Request.SafetyPolicy` extension point.
 - **Image-by-URL**: Gemini's inline content blocks accept bytes only.
@@ -98,8 +107,10 @@ func main() {
 
 Gemini's `functionCall` has no ID: parallel calls are distinguished only
 by part order. The adapter synthesizes IDs of the form
-`gfc_<index>_<name>` so consumers see a stable identifier in
-`schema.ToolCall.ID`. When a `ToolResultMessage` is sent back, the
+`gfc_<index>_<name>`, where the index is the call's position among the
+reply's content parts and calls, so consumers see a stable identifier
+in `schema.ToolCall.ID`; `Generate` and `Stream` give the same IDs for
+the same reply. When a `ToolResultMessage` is sent back, the
 adapter recovers the function name from the prior assistant
 `ToolCall` carried in the request's message history (or, as a fallback,
 treats `ToolCallID` itself as the name).

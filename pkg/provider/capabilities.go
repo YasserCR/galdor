@@ -36,6 +36,12 @@ type Capabilities struct {
 	// / extended thinking when Request.Reasoning is set.
 	Reasoning bool
 
+	// ProviderTools indicates that Request.ProviderTools is honored for at
+	// least one kind. Which kinds, and on which models, is the provider's
+	// to say: the adapter rejects a kind it cannot map, and the provider
+	// a model that does not offer it.
+	ProviderTools bool
+
 	// MaxContextTokens is the provider-advertised context window for the
 	// default model. Zero means unknown.
 	MaxContextTokens int
@@ -59,6 +65,7 @@ type Capabilities struct {
 //   - Vision image part present but VisionInput == false
 //   - CacheControl hints present but PromptCaching == false
 //   - Reasoning enabled but Reasoning == false
+//   - ProviderTools set but ProviderTools == false
 //
 // Streaming is NOT validated here; Stream returns ErrUnsupported on
 // its own when Capabilities.Streaming is false.
@@ -82,6 +89,10 @@ func (c Capabilities) ValidateRequest(req Request) error {
 	if req.Reasoning != nil && req.Reasoning.Enabled && !c.Reasoning {
 		return fmt.Errorf("%w: provider does not support reasoning but Request.Reasoning is enabled",
 			ErrUnsupported)
+	}
+	if len(req.ProviderTools) > 0 && !c.ProviderTools {
+		return fmt.Errorf("%w: provider does not run provider tools but Request.ProviderTools has %d entries",
+			ErrUnsupported, len(req.ProviderTools))
 	}
 	return nil
 }

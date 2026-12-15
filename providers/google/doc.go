@@ -19,7 +19,7 @@
 //	    Messages: []schema.Message{schema.UserMessage("hello")},
 //	})
 //
-// For Vertex AI (the GCP-authenticated surface) and grounding /
-// code-execution / advanced safety configuration, see the package's
-// README — those features are not yet exposed in Phase 1.
+// Google Search, URL context and code execution run as provider tools
+// (provider.Request.ProviderTools). For Vertex AI (the GCP-authenticated
+// surface) and safety configuration, see the package's README.
 package google

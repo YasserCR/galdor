@@ -279,7 +279,7 @@ func TestResponseFromWire_SurfacesThinking(t *testing.T) {
 		},
 		StopReason: "end_turn",
 	}
-	resp := responseFromWire(r, nil)
+	resp := responseFromWire(r, nil, nil)
 	if got := resp.Message.Text(); got != "the answer" {
 		t.Errorf("Text() = %q, want %q", got, "the answer")
 	}

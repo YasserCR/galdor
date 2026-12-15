@@ -186,6 +186,15 @@ func (r *respStreamReader) handle(ev *respEvent) error {
 		if len(r.thinking) > 0 {
 			stop.Message = &schema.Message{Role: schema.RoleAssistant, Content: r.thinking}
 		}
+		// Built-in tool items and citations are read from the finished
+		// response, which holds every output item in order.
+		if ev.Response != nil && hasBuiltinContent(ev.Response.Output) {
+			content, refused := orderedContent(ev.Response.Output)
+			stop.Message = &schema.Message{Role: schema.RoleAssistant, Content: content}
+			if refused {
+				stop.StopReason = schema.StopReasonRefusal
+			}
+		}
 		r.pending = append(r.pending, stop)
 
 	case "response.failed":

@@ -145,11 +145,12 @@ func (r *Recorder) Generate(ctx context.Context, req provider.Request) (*provide
 	kept.ProviderRaw, kept.ID = nil, ""
 	r.mu.Lock()
 	r.calls = append(r.calls, replay.RecordedCall{
-		Model:      req.Model,
-		Prompt:     slices.Clone(req.Messages),
-		Tools:      slices.Clone(req.Tools),
-		ToolChoice: req.ToolChoice,
-		Response:   &kept,
+		Model:         req.Model,
+		Prompt:        slices.Clone(req.Messages),
+		Tools:         slices.Clone(req.Tools),
+		ToolChoice:    req.ToolChoice,
+		ProviderTools: slices.Clone(req.ProviderTools),
+		Response:      &kept,
 	})
 	r.mu.Unlock()
 	return resp, nil

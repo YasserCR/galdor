@@ -53,6 +53,63 @@ type wirePart struct {
 	// the turn is replayed. Gemini 3 rejects a request whose functionCall
 	// arrives without the signature it was sent with.
 	ThoughtSignature string `json:"thoughtSignature,omitempty"`
+
+	// Built-in tool parts: code the model ran and its result, and the
+	// calls and responses of other built-in tools, which the response
+	// carries when toolConfig.includeServerSideToolInvocations is set.
+	ExecutableCode      *wireExecutableCode `json:"executableCode,omitempty"`
+	CodeExecutionResult *wireCodeResult     `json:"codeExecutionResult,omitempty"`
+	ToolCall            *wireServerCall     `json:"toolCall,omitempty"`
+	ToolResponse        *wireServerResponse `json:"toolResponse,omitempty"`
+
+	// raw is the part as the API sent it. A part with raw set is sent
+	// back as is, with its thought signature.
+	raw json.RawMessage
+}
+
+// UnmarshalJSON keeps the part's raw form alongside its decoded fields.
+func (p *wirePart) UnmarshalJSON(data []byte) error {
+	type plain wirePart
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*p = wirePart(v)
+	p.raw = append(json.RawMessage(nil), data...)
+	return nil
+}
+
+// MarshalJSON sends a part that carries its raw form as is.
+func (p wirePart) MarshalJSON() ([]byte, error) {
+	if len(p.raw) > 0 {
+		return p.raw, nil
+	}
+	type plain wirePart
+	return json.Marshal(plain(p))
+}
+
+type wireExecutableCode struct {
+	Language string `json:"language,omitempty"`
+	Code     string `json:"code"`
+	ID       string `json:"id,omitempty"`
+}
+
+type wireCodeResult struct {
+	Outcome string `json:"outcome,omitempty"`
+	Output  string `json:"output,omitempty"`
+	ID      string `json:"id,omitempty"`
+}
+
+type wireServerCall struct {
+	ToolType string          `json:"toolType,omitempty"`
+	Args     json.RawMessage `json:"args,omitempty"`
+	ID       string          `json:"id,omitempty"`
+}
+
+type wireServerResponse struct {
+	ToolType string          `json:"toolType,omitempty"`
+	Response json.RawMessage `json:"response,omitempty"`
+	ID       string          `json:"id,omitempty"`
 }
 
 type wireBlob struct {
@@ -77,6 +134,19 @@ type wireFunctionResponse struct {
 
 type wireTool struct {
 	FunctionDeclarations []wireFuncDecl `json:"functionDeclarations,omitempty"`
+
+	// native is a built-in tool's declaration, sent in place of the
+	// field above.
+	native json.RawMessage
+}
+
+// MarshalJSON sends a built-in tool's declaration as is.
+func (t wireTool) MarshalJSON() ([]byte, error) {
+	if len(t.native) > 0 {
+		return t.native, nil
+	}
+	type plain wireTool
+	return json.Marshal(plain(t))
 }
 
 // wireFuncDecl declares a function tool. The parameters go in
@@ -91,6 +161,11 @@ type wireFuncDecl struct {
 
 type wireToolConfig struct {
 	FunctionCallingConfig *wireFCCfg `json:"functionCallingConfig,omitempty"`
+
+	// IncludeServerSideToolInvocations returns built-in tool calls and
+	// responses as parts. Required to combine built-in tools with
+	// function calling.
+	IncludeServerSideToolInvocations bool `json:"includeServerSideToolInvocations,omitempty"`
 }
 
 type wireFCCfg struct {
@@ -144,6 +219,37 @@ type wireCandidate struct {
 	FinishReason  string       `json:"finishReason"`
 	SafetyRatings []wireRating `json:"safetyRatings,omitempty"`
 	Index         int          `json:"index"`
+
+	// GroundingMetadata and URLContextMetadata describe what Google
+	// Search and URL context did for the reply.
+	GroundingMetadata  *wireGrounding  `json:"groundingMetadata,omitempty"`
+	URLContextMetadata *wireURLContext `json:"urlContextMetadata,omitempty"`
+}
+
+type wireGrounding struct {
+	WebSearchQueries []string `json:"webSearchQueries,omitempty"`
+	GroundingChunks  []struct {
+		Web *struct {
+			URI   string `json:"uri"`
+			Title string `json:"title"`
+		} `json:"web,omitempty"`
+	} `json:"groundingChunks,omitempty"`
+	GroundingSupports []struct {
+		Segment struct {
+			PartIndex  int    `json:"partIndex"`
+			StartIndex int    `json:"startIndex"`
+			EndIndex   int    `json:"endIndex"`
+			Text       string `json:"text"`
+		} `json:"segment"`
+		GroundingChunkIndices []int `json:"groundingChunkIndices"`
+	} `json:"groundingSupports,omitempty"`
+}
+
+type wireURLContext struct {
+	URLMetadata []struct {
+		RetrievedURL       string `json:"retrievedUrl"`
+		URLRetrievalStatus string `json:"urlRetrievalStatus"`
+	} `json:"urlMetadata,omitempty"`
 }
 
 type wirePromptFeedback struct {

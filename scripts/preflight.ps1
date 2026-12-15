@@ -30,6 +30,7 @@ $Modules = @(
     ".",
     "providers/anthropic",
     "providers/bedrock",
+    "providers/deepseek",
     "providers/google",
     "providers/openai",
     "providerset",

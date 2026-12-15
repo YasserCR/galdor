@@ -13,6 +13,7 @@ If you have 15 minutes, start with the [quickstart](quickstart.md). After that, 
 One page per package. Each follows the same shape: what it's for, the core types, the things you do with it, gotchas, and links to examples.
 
 - [Provider](concepts/provider.md) — `pkg/provider`: the LLM abstraction, retries, capabilities, streaming.
+- [Provider tools](concepts/provider-tools.md) — web search, URL fetch and code execution that the provider runs, with citations.
 - [Providerset](concepts/providerset.md) — `providerset`: pick a provider at runtime via env or `Config`, OpenAI-compatible aliases.
 - [Schema](concepts/schema.md) — `pkg/schema`: `Message`, `ToolCall`, `ToolDef`, `StopReason`, the data model that flows between every layer.
 - [Tool](concepts/tool.md) — `pkg/tool`: generic `Tool[In, Out]`, `Registry`, `ExecuteCalls`, builtins.

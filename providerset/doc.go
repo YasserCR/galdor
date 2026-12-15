@@ -11,8 +11,8 @@
 //	    APIKey:   os.Getenv("OPENAI_API_KEY"),
 //	})
 //
-// OpenAI-compatible endpoints (groq, together, mistral, minimax,
-// deepseek, vllm, ollama) are exposed as aliases that resolve to the
+// OpenAI-compatible endpoints (groq, together, mistral, minimax, vllm,
+// ollama) are exposed as aliases that resolve to the
 // providers/openai adapter with a preset BaseURL. Override BaseURL on
 // the Config when pointing at a self-hosted gateway.
 //

@@ -92,6 +92,7 @@ func (p *Provider) Capabilities() provider.Capabilities {
 		PromptCaching:    false,
 		VisionInput:      true,
 		Reasoning:        true,
+		ProviderTools:    true,
 		MaxContextTokens: 1_048_576,
 	}
 }

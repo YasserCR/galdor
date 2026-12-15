@@ -51,6 +51,7 @@ func (p *Provider) Stream(ctx context.Context, req provider.Request) (provider.S
 		body:    resp.Body,
 		scanner: newSSEScanner(resp.Body),
 		blocks:  map[int]*blockState{},
+		kinds:   wire.kinds,
 	}, nil
 }
 
@@ -63,6 +64,11 @@ type streamReader struct {
 	usage   schema.Usage
 	stopped bool
 	closed  bool
+
+	// kinds maps the request's server tools to their kinds; container is
+	// the code execution sandbox the response used.
+	kinds     map[string]schema.ProviderToolKind
+	container string
 }
 
 // stopMessage builds the terminal assistant Message carrying the turn's
@@ -73,6 +79,9 @@ type streamReader struct {
 // merged. A signed block is kept even when its text is empty, which is
 // what models that omit the thinking text by default stream.
 func (r *streamReader) stopMessage() *schema.Message {
+	if r.structured() {
+		return r.fullMessage()
+	}
 	idx := make([]int, 0, len(r.blocks))
 	for i, b := range r.blocks {
 		if b.kind == "thinking" || b.kind == "redacted_thinking" {
@@ -120,6 +129,79 @@ type blockState struct {
 	thinking  strings.Builder
 	signature strings.Builder
 	data      string
+
+	// start is the block as content_block_start sent it; text, input and
+	// citations accumulate its deltas. They rebuild the whole block when
+	// the reply holds server tool blocks or citations, which go back to
+	// the API as it sent them.
+	start     json.RawMessage
+	text      strings.Builder
+	input     strings.Builder
+	citations []json.RawMessage
+}
+
+// structured reports whether the streamed reply holds a server tool
+// block or a cited text block.
+func (r *streamReader) structured() bool {
+	for _, b := range r.blocks {
+		if b.kind == "server_tool_use" || isServerToolResult(b.kind) || len(b.citations) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// fullMessage rebuilds every streamed block but client tool calls, which
+// the tool call deltas carry, and decodes them as a non-streamed reply's.
+func (r *streamReader) fullMessage() *schema.Message {
+	idx := make([]int, 0, len(r.blocks))
+	for i := range r.blocks {
+		idx = append(idx, i)
+	}
+	sort.Ints(idx)
+	blocks := make([]wireContentBlock, 0, len(idx))
+	for _, i := range idx {
+		if wb, ok := r.blocks[i].rebuild(); ok {
+			blocks = append(blocks, wb)
+		}
+	}
+	msg := messageFromWire(blocks, r.kinds, r.container)
+	return &msg
+}
+
+// rebuild returns the block as a non-streamed reply would hold it.
+func (b *blockState) rebuild() (wireContentBlock, bool) {
+	switch {
+	case b.kind == "text":
+		wb := wireContentBlock{Type: "text", Text: b.text.String()}
+		if len(b.citations) > 0 {
+			wb.Citations, _ = json.Marshal(b.citations)
+		}
+		return wb, true
+	case b.kind == "thinking":
+		return wireContentBlock{Type: "thinking", Thinking: b.thinking.String(), Signature: b.signature.String()}, true
+	case b.kind == "redacted_thinking":
+		return wireContentBlock{Type: "redacted_thinking", Data: b.data}, true
+	case b.kind == "server_tool_use" || isServerToolResult(b.kind):
+		raw := b.start
+		if b.kind == "server_tool_use" && b.input.Len() > 0 && json.Valid([]byte(b.input.String())) {
+			var obj map[string]json.RawMessage
+			if json.Unmarshal(raw, &obj) != nil {
+				return wireContentBlock{}, false
+			}
+			obj["input"] = json.RawMessage(b.input.String())
+			var err error
+			if raw, err = json.Marshal(obj); err != nil {
+				return wireContentBlock{}, false
+			}
+		}
+		var wb wireContentBlock
+		if json.Unmarshal(raw, &wb) != nil {
+			return wireContentBlock{}, false
+		}
+		return wb, true
+	}
+	return wireContentBlock{}, false
 }
 
 // Recv implements provider.StreamReader.
@@ -209,13 +291,17 @@ func (r *streamReader) handleEvent(ev sseEvent) (provider.Event, bool, error) {
 	case "message_start":
 		var p struct {
 			Message struct {
-				ID    string    `json:"id"`
-				Model string    `json:"model"`
-				Usage wireUsage `json:"usage"`
+				ID        string         `json:"id"`
+				Model     string         `json:"model"`
+				Usage     wireUsage      `json:"usage"`
+				Container *wireContainer `json:"container,omitempty"`
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
 			return provider.Event{}, false, err
+		}
+		if c := p.Message.Container; c != nil && c.ID != "" {
+			r.container = c.ID
 		}
 		r.model = p.Message.Model
 		r.usage = usageFromWire(p.Message.Usage)
@@ -241,11 +327,16 @@ func (r *streamReader) handleEvent(ev sseEvent) (provider.Event, bool, error) {
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
 			return provider.Event{}, false, err
 		}
+		var start struct {
+			ContentBlock json.RawMessage `json:"content_block"`
+		}
+		_ = json.Unmarshal(ev.Data, &start)
 		bs := &blockState{
 			kind:     p.ContentBlock.Type,
 			toolID:   p.ContentBlock.ID,
 			toolName: p.ContentBlock.Name,
 			data:     p.ContentBlock.Data,
+			start:    start.ContentBlock,
 		}
 		bs.thinking.WriteString(p.ContentBlock.Thinking)
 		bs.signature.WriteString(p.ContentBlock.Signature)
@@ -266,11 +357,12 @@ func (r *streamReader) handleEvent(ev sseEvent) (provider.Event, bool, error) {
 		var p struct {
 			Index int `json:"index"`
 			Delta struct {
-				Type        string `json:"type"`
-				Text        string `json:"text,omitempty"`
-				PartialJSON string `json:"partial_json,omitempty"`
-				Thinking    string `json:"thinking,omitempty"`
-				Signature   string `json:"signature,omitempty"`
+				Type        string          `json:"type"`
+				Text        string          `json:"text,omitempty"`
+				PartialJSON string          `json:"partial_json,omitempty"`
+				Thinking    string          `json:"thinking,omitempty"`
+				Signature   string          `json:"signature,omitempty"`
+				Citation    json.RawMessage `json:"citation,omitempty"`
 			} `json:"delta"`
 		}
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
@@ -279,7 +371,15 @@ func (r *streamReader) handleEvent(ev sseEvent) (provider.Event, bool, error) {
 		b := r.blocks[p.Index]
 		switch p.Delta.Type {
 		case "text_delta":
+			if b != nil {
+				b.text.WriteString(p.Delta.Text)
+			}
 			return provider.Event{Type: provider.EventContentDelta, ContentDelta: p.Delta.Text}, true, nil
+		case "citations_delta":
+			if b != nil && len(p.Delta.Citation) > 0 {
+				b.citations = append(b.citations, p.Delta.Citation)
+			}
+			return provider.Event{}, false, nil
 		case "thinking_delta":
 			// Accumulate reasoning; do not forward it on the live stream.
 			if b != nil {
@@ -293,6 +393,12 @@ func (r *streamReader) handleEvent(ev sseEvent) (provider.Event, bool, error) {
 			return provider.Event{}, false, nil
 		case "input_json_delta":
 			if b == nil {
+				return provider.Event{}, false, nil
+			}
+			// A server tool's input is the provider's to run, not a
+			// call for the caller: keep it for the terminal message.
+			if b.kind != "tool_use" {
+				b.input.WriteString(p.Delta.PartialJSON)
 				return provider.Event{}, false, nil
 			}
 			return provider.Event{
@@ -311,8 +417,9 @@ func (r *streamReader) handleEvent(ev sseEvent) (provider.Event, bool, error) {
 	case "message_delta":
 		var p struct {
 			Delta struct {
-				StopReason   string `json:"stop_reason,omitempty"`
-				StopSequence string `json:"stop_sequence,omitempty"`
+				StopReason   string         `json:"stop_reason,omitempty"`
+				StopSequence string         `json:"stop_sequence,omitempty"`
+				Container    *wireContainer `json:"container,omitempty"`
 			} `json:"delta"`
 			Usage wireUsage `json:"usage"`
 		}
@@ -333,6 +440,12 @@ func (r *streamReader) handleEvent(ev sseEvent) (provider.Event, bool, error) {
 		}
 		if u.CacheReadTokens > 0 {
 			r.usage.CacheReadTokens = u.CacheReadTokens
+		}
+		if u.WebSearches > 0 {
+			r.usage.WebSearches = u.WebSearches
+		}
+		if c := p.Delta.Container; c != nil && c.ID != "" {
+			r.container = c.ID
 		}
 		if r.stopped || p.Delta.StopReason == "" {
 			return provider.Event{}, false, nil

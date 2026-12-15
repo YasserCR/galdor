@@ -24,6 +24,15 @@ type Request struct {
 	// ToolChoice constrains how the model may use tools.
 	ToolChoice ToolChoice
 
+	// ProviderTools declares tools the provider runs itself, such as web
+	// search. The model decides when to use them; their calls and results
+	// come back as provider tool parts of the reply message, which must
+	// go back unchanged on the next request, with the same ProviderTools.
+	// Honored when the provider advertises ProviderTools; an adapter
+	// rejects a kind its provider does not offer with ErrUnsupported.
+	// ToolChoice applies to Tools only.
+	ProviderTools []schema.ProviderTool
+
 	// Sampling parameters.
 	Temperature *float64
 	TopP        *float64

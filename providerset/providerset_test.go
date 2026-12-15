@@ -1,11 +1,18 @@
 package providerset
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/YasserCR/galdor/pkg/provider"
+	"github.com/YasserCR/galdor/pkg/schema"
 )
 
 func TestNew_NativeProviders(t *testing.T) {
@@ -36,6 +43,16 @@ func TestNew_NativeProviders(t *testing.T) {
 			name: "google",
 			cfg:  Config{Provider: "google", APIKey: "AIzaTest"},
 			want: "google",
+		},
+		{
+			name: "deepseek",
+			cfg:  Config{Provider: "deepseek", APIKey: "sk-test"},
+			want: "deepseek",
+		},
+		{
+			name:    "deepseek missing key",
+			cfg:     Config{Provider: "deepseek"},
+			wantErr: true,
 		},
 		{
 			name: "case-insensitive",
@@ -161,7 +178,7 @@ func TestNew_HTTPClientThreaded(t *testing.T) {
 	// Sanity check: passing an HTTPClient does not break construction
 	// for any non-bedrock branch.
 	hc := &http.Client{Timeout: 5 * time.Second}
-	for _, prov := range []string{"anthropic", "openai", "google", "groq", "vllm"} {
+	for _, prov := range []string{"anthropic", "openai", "google", "deepseek", "groq", "vllm"} {
 		t.Run(prov, func(t *testing.T) {
 			t.Parallel()
 			key := "sk-test"
@@ -263,5 +280,46 @@ func TestFromEnv_UnknownProvider(t *testing.T) {
 	var sentinel error
 	if errors.Is(err, sentinel) {
 		t.Fatalf("unexpected sentinel match")
+	}
+}
+
+func TestNew_DeepSeekIsTheNativeAdapter(t *testing.T) {
+	t.Parallel()
+
+	// "deepseek" resolves to providers/deepseek, not to the
+	// OpenAI-compatible adapter: the request carries DeepSeek's own
+	// thinking switch and goes to BaseURL + /chat/completions.
+	var path string
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
+	}))
+	defer srv.Close()
+
+	p, err := New(Config{Provider: "deepseek", APIKey: "sk-test", BaseURL: srv.URL + "/v1"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !p.Capabilities().ProviderTools {
+		t.Fatal("Capabilities().ProviderTools = false, want the native adapter")
+	}
+	resp, err := p.Generate(context.Background(), provider.Request{
+		Model:    "deepseek-flash",
+		Messages: []schema.Message{schema.UserMessage("hi")},
+	})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if got := resp.Message.Text(); got != "hi" {
+		t.Fatalf("text = %q, want hi", got)
+	}
+	if path != "/v1/chat/completions" {
+		t.Fatalf("path = %q, want /v1/chat/completions", path)
+	}
+	if th, _ := body["thinking"].(map[string]any); th["type"] != "disabled" {
+		t.Fatalf("thinking = %v, want disabled", body["thinking"])
 	}
 }

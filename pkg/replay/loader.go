@@ -139,6 +139,7 @@ func callFromSpan(sp store.Span) (RecordedCall, error) {
 			CacheReadTokens:     intAttr(sp.Attributes, observability.AttrGenAIUsageCacheReadInputTokens),
 			CacheCreationTokens: intAttr(sp.Attributes, observability.AttrGenAIUsageCacheWriteInputTokens),
 			ReasoningTokens:     intAttr(sp.Attributes, observability.AttrGenAIUsageReasoningOutputTokens),
+			WebSearches:         intAttr(sp.Attributes, observability.AttrGaldorUsageWebSearches),
 		},
 	}
 	// Tools + tool_choice are folded into the fingerprint, so a fixture
@@ -146,21 +147,23 @@ func callFromSpan(sp store.Span) (RecordedCall, error) {
 	// a live run. Absent attributes leave the zero values, which match a
 	// live request that advertised no tools.
 	return RecordedCall{
-		SpanID:     sp.SpanID,
-		Model:      stringAttr(sp.Attributes, observability.AttrGenAIRequestModel),
-		Prompt:     content.prompt,
-		Tools:      content.tools,
-		ToolChoice: content.toolChoice,
-		Response:   resp,
+		SpanID:        sp.SpanID,
+		Model:         stringAttr(sp.Attributes, observability.AttrGenAIRequestModel),
+		Prompt:        content.prompt,
+		Tools:         content.tools,
+		ToolChoice:    content.toolChoice,
+		ProviderTools: content.providerTools,
+		Response:      resp,
 	}, nil
 }
 
 // spanContent is the captured request and response of a provider span.
 type spanContent struct {
-	prompt     []schema.Message
-	completion schema.Message
-	tools      []schema.ToolDef
-	toolChoice provider.ToolChoice
+	prompt        []schema.Message
+	completion    schema.Message
+	tools         []schema.ToolDef
+	toolChoice    provider.ToolChoice
+	providerTools []schema.ProviderTool
 }
 
 // recordedContent reads the captured content of a provider span: the
@@ -191,6 +194,11 @@ func recordedContent(sp store.Span) (spanContent, error) {
 		}
 	}
 	c.toolChoice = provider.ToolChoice(stringAttr(sp.Attributes, observability.AttrGaldorToolChoice))
+	if raw := stringAttr(sp.Attributes, observability.AttrGaldorProviderTools); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &c.providerTools); err != nil {
+			return spanContent{}, fmt.Errorf("replay: decode provider tools for span %s: %w", sp.SpanID, err)
+		}
+	}
 	return c, nil
 }
 

@@ -80,7 +80,10 @@ type Event struct {
 	// Message is the assembled assistant Message, set on EventMessageStop
 	// when the adapter surfaces it. Consumers that build their own buffer
 	// (e.g., via CollectStream) may ignore this and rely on the
-	// accumulated deltas.
+	// accumulated deltas, except when it holds provider tool parts or
+	// grounded text: then its Content is the reply's full content, in
+	// the provider's order, and CollectStream takes it as is. An adapter
+	// that streams provider tools must set it so.
 	Message *schema.Message
 
 	// Model is set on EventMessageStart.
@@ -112,8 +115,11 @@ type ToolCallDelta struct {
 // underlying transport is stream-only.
 //
 // The returned Response has Message.Content set to a single text part with
-// the concatenated content deltas, plus any tool calls assembled from
-// EventToolCallDelta events. Errors from Recv are returned verbatim.
+// the concatenated content deltas, after any thinking parts the terminal
+// event carried, plus any tool calls assembled from EventToolCallDelta
+// events. When the terminal event's Message holds provider tool parts or
+// cited text, its Content is used as is instead. Errors from Recv are
+// returned verbatim.
 // CollectStream always invokes r.Close before returning.
 func CollectStream(ctx context.Context, r StreamReader) (*Response, error) {
 	if r == nil {
@@ -130,6 +136,7 @@ func CollectStream(ctx context.Context, r StreamReader) (*Response, error) {
 		model      string
 		id         string
 		thinking   []schema.ContentPart
+		structured []schema.ContentPart
 	)
 
 	for {
@@ -197,16 +204,28 @@ func CollectStream(ctx context.Context, r StreamReader) (*Response, error) {
 						thinking = append(thinking, part)
 					}
 				}
+				// A reply with provider tool parts or cited text must
+				// keep its parts as the provider ordered them, citations
+				// attached, to go back to the provider unchanged: take
+				// the adapter's assembled content instead of rebuilding
+				// it from the deltas.
+				if hasStructuredContent(ev.Message.Content) {
+					structured = ev.Message.Content
+				}
 			}
 		}
 	}
 
 	msg := schema.Message{Role: schema.RoleAssistant}
-	// Thinking parts precede the text answer, matching how providers
-	// order an assistant turn that carries both.
-	msg.Content = append(msg.Content, thinking...)
-	if s := text.String(); s != "" {
-		msg.Content = append(msg.Content, schema.TextPart(s))
+	if structured != nil {
+		msg.Content = structured
+	} else {
+		// Thinking parts precede the text answer, matching how providers
+		// order an assistant turn that carries both.
+		msg.Content = append(msg.Content, thinking...)
+		if s := text.String(); s != "" {
+			msg.Content = append(msg.Content, schema.TextPart(s))
+		}
 	}
 	for _, id := range toolOrder {
 		tb := toolByID[id]
@@ -225,6 +244,17 @@ func CollectStream(ctx context.Context, r StreamReader) (*Response, error) {
 		Model:      model,
 		ID:         id,
 	}, nil
+}
+
+// hasStructuredContent reports whether content holds a provider tool part
+// or a text part with citations.
+func hasStructuredContent(content []schema.ContentPart) bool {
+	for _, p := range content {
+		if p.IsProviderTool() || p.Grounding != nil {
+			return true
+		}
+	}
+	return false
 }
 
 type toolBuilder struct {

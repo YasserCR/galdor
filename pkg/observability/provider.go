@@ -220,6 +220,9 @@ func setResponseAttrs(span trace.Span, id, model string, stop schema.StopReason,
 	if u.ReasoningTokens > 0 {
 		attrs = append(attrs, attribute.Int(AttrGenAIUsageReasoningOutputTokens, u.ReasoningTokens))
 	}
+	if u.WebSearches > 0 {
+		attrs = append(attrs, attribute.Int(AttrGaldorUsageWebSearches, u.WebSearches))
+	}
 	span.SetAttributes(attrs...)
 }
 
@@ -234,6 +237,9 @@ func captureRequestContent(span trace.Span, req provider.Request) {
 	}
 	if req.ToolChoice != "" {
 		span.SetAttributes(attribute.String(AttrGaldorToolChoice, string(req.ToolChoice)))
+	}
+	if v := encodeJSON(req.ProviderTools); len(req.ProviderTools) > 0 && v != "" {
+		span.SetAttributes(attribute.String(AttrGaldorProviderTools, v))
 	}
 }
 

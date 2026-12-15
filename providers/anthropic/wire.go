@@ -1,6 +1,10 @@
 package anthropic
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/YasserCR/galdor/pkg/schema"
+)
 
 // Wire types mirror the Anthropic Messages API request and response shapes
 // at /v1/messages. They are kept intentionally separate from galdor's
@@ -20,6 +24,13 @@ type messageRequest struct {
 	Thinking      *wireThinking     `json:"thinking,omitempty"`
 	OutputConfig  *wireOutputConfig `json:"output_config,omitempty"`
 	Metadata      *wireMetadata     `json:"metadata,omitempty"`
+
+	// Container names the code execution sandbox to run in, so code sees
+	// the files and state earlier code left.
+	Container string `json:"container,omitempty"`
+
+	// kinds maps each declared server tool's name to its kind.
+	kinds map[string]schema.ProviderToolKind
 }
 
 // wireThinking configures thinking. Type "adaptive" lets the model decide
@@ -66,6 +77,11 @@ type wireContentBlock struct {
 	// type=text
 	Text string `json:"text,omitempty"`
 
+	// Citations are the sources a text block cites, after a server tool
+	// such as web search supplied them. Kept in wire form: they go back
+	// verbatim on the next request.
+	Citations json.RawMessage `json:"citations,omitempty"`
+
 	// type=image
 	Source *wireImageSource `json:"source,omitempty"`
 
@@ -90,6 +106,33 @@ type wireContentBlock struct {
 	IsError   bool               `json:"is_error,omitempty"`
 
 	CacheControl *wireCacheControl `json:"cache_control,omitempty"`
+
+	// raw is the block as the API sent it. A block with raw set is sent
+	// back as is: server tool blocks carry encrypted content the API
+	// requires unchanged.
+	raw json.RawMessage
+}
+
+// UnmarshalJSON keeps the block's raw form alongside its decoded fields.
+// A server tool result's content is not a list of blocks (it can be one
+// result or error object), so content is decoded only where it is one.
+func (b *wireContentBlock) UnmarshalJSON(data []byte) error {
+	type plain wireContentBlock
+	var v struct {
+		plain
+		Content json.RawMessage `json:"content,omitempty"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*b = wireContentBlock(v.plain)
+	if v.Type == "tool_result" && len(v.Content) > 0 && v.Content[0] == '[' {
+		if err := json.Unmarshal(v.Content, &b.Content); err != nil {
+			return err
+		}
+	}
+	b.raw = append(json.RawMessage(nil), data...)
+	return nil
 }
 
 // MarshalJSON always sends a thinking block's "thinking" field, even when
@@ -98,6 +141,9 @@ type wireContentBlock struct {
 // without the field.
 func (b wireContentBlock) MarshalJSON() ([]byte, error) {
 	type plain wireContentBlock
+	if len(b.raw) > 0 {
+		return withCacheControl(b.raw, b.CacheControl)
+	}
 	if b.Type != "thinking" {
 		return json.Marshal(plain(b))
 	}
@@ -118,6 +164,37 @@ type wireTool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"input_schema"`
+
+	// native is a server tool's declaration, sent in place of the fields
+	// above.
+	native json.RawMessage
+}
+
+// MarshalJSON sends a server tool's declaration as is.
+func (t wireTool) MarshalJSON() ([]byte, error) {
+	if len(t.native) > 0 {
+		return t.native, nil
+	}
+	type plain wireTool
+	return json.Marshal(plain(t))
+}
+
+// withCacheControl returns the JSON object raw with cache_control set to
+// cc, or raw itself when cc is nil.
+func withCacheControl(raw json.RawMessage, cc *wireCacheControl) ([]byte, error) {
+	if cc == nil {
+		return raw, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err
+	}
+	v, err := json.Marshal(cc)
+	if err != nil {
+		return nil, err
+	}
+	obj["cache_control"] = v
+	return json.Marshal(obj)
 }
 
 type wireToolChoice struct {
@@ -143,6 +220,12 @@ type messageResponse struct {
 	StopReason   string             `json:"stop_reason"`
 	StopSequence string             `json:"stop_sequence,omitempty"`
 	Usage        wireUsage          `json:"usage"`
+	Container    *wireContainer     `json:"container,omitempty"`
+}
+
+// wireContainer is the code execution sandbox a response ran code in.
+type wireContainer struct {
+	ID string `json:"id"`
 }
 
 type wireUsage struct {
@@ -150,6 +233,15 @@ type wireUsage struct {
 	OutputTokens             int `json:"output_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
+
+	// ServerToolUse counts the server tool calls billed apart from
+	// tokens.
+	ServerToolUse *wireServerToolUse `json:"server_tool_use,omitempty"`
+}
+
+type wireServerToolUse struct {
+	WebSearchRequests int `json:"web_search_requests,omitempty"`
+	WebFetchRequests  int `json:"web_fetch_requests,omitempty"`
 }
 
 // errorResponse is the body shape Anthropic returns on 4xx/5xx.

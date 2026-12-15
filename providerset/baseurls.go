@@ -13,7 +13,6 @@ package providerset
 //   - together: https://api.together.xyz/v1
 //   - mistral:  https://api.mistral.ai/v1
 //   - minimax:  https://api.minimaxi.chat/v1
-//   - deepseek: https://api.deepseek.com/v1
 //   - vllm:     http://localhost:8000/v1   (self-hosted default)
 //   - ollama:   http://localhost:11434/v1  (self-hosted default)
 var openAICompatBaseURLs = map[string]string{
@@ -21,7 +20,6 @@ var openAICompatBaseURLs = map[string]string{
 	"together": "https://api.together.xyz/v1",
 	"mistral":  "https://api.mistral.ai/v1",
 	"minimax":  "https://api.minimaxi.chat/v1",
-	"deepseek": "https://api.deepseek.com/v1",
 	"vllm":     "http://localhost:8000/v1",
 	"ollama":   "http://localhost:11434/v1",
 }

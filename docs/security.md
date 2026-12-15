@@ -34,7 +34,7 @@ govulncheck ./...
 gosec ./...
 
 # Each submodule with its own go.mod.
-for m in providers/anthropic providers/openai providers/google providers/bedrock \
+for m in providers/anthropic providers/openai providers/google providers/bedrock providers/deepseek \
          memory/sqlite memory/pgvector memory/qdrant; do
   echo "== $m =="
   (cd "$m" && govulncheck ./... && gosec ./...)

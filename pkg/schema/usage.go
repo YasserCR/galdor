@@ -21,6 +21,11 @@ type Usage struct {
 	// They are already a subset of OutputTokens. Reported by providers
 	// that break them out (OpenAI, Google).
 	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+
+	// WebSearches counts the web searches a provider tool ran for this
+	// reply, as the provider reports them; providers bill them apart from
+	// tokens. Zero when no search ran or the provider does not count them.
+	WebSearches int `json:"web_searches,omitempty"`
 }
 
 // Total returns the sum of input and output tokens. Cache tokens are
@@ -36,6 +41,7 @@ func (u Usage) Add(o Usage) Usage {
 		CacheCreationTokens: u.CacheCreationTokens + o.CacheCreationTokens,
 		CacheReadTokens:     u.CacheReadTokens + o.CacheReadTokens,
 		ReasoningTokens:     u.ReasoningTokens + o.ReasoningTokens,
+		WebSearches:         u.WebSearches + o.WebSearches,
 	}
 }
 
@@ -61,6 +67,12 @@ const (
 	// StopReasonRefusal means the provider refused to produce content for
 	// safety or policy reasons.
 	StopReasonRefusal StopReason = "refusal"
+
+	// StopReasonPauseTurn means the provider paused a long turn in which
+	// it was running provider tools. The turn is not over: send the
+	// conversation back with this reply appended, and the same provider
+	// tools, to let the model continue. agent.NewReAct does so itself.
+	StopReasonPauseTurn StopReason = "pause_turn"
 
 	// StopReasonError means generation failed mid-stream. The accompanying
 	// Response error carries the details.

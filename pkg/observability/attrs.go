@@ -71,9 +71,16 @@ const (
 	// AttrGaldorToolChoice is the request's tool choice, recorded with
 	// WithCaptureContent; the conventions define no attribute for it and
 	// replay needs it.
-	AttrGaldorToolChoice     = "galdor.request.tool_choice"
-	AttrGaldorToolInputSize  = "galdor.tool.input_size_bytes"
-	AttrGaldorToolOutputSize = "galdor.tool.output_size_bytes"
+	AttrGaldorToolChoice = "galdor.request.tool_choice"
+	// AttrGaldorProviderTools is the request's provider tools as JSON,
+	// recorded with WithCaptureContent; replay folds them into its
+	// fingerprint.
+	AttrGaldorProviderTools = "galdor.request.provider_tools"
+	// AttrGaldorUsageWebSearches counts the web searches a provider tool
+	// ran for the reply (schema.Usage.WebSearches).
+	AttrGaldorUsageWebSearches = "galdor.usage.web_searches"
+	AttrGaldorToolInputSize    = "galdor.tool.input_size_bytes"
+	AttrGaldorToolOutputSize   = "galdor.tool.output_size_bytes"
 )
 
 // Values of gen_ai.operation.name emitted by this package.

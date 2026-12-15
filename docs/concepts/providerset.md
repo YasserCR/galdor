@@ -1,6 +1,6 @@
 # Providerset
 
-`providerset` is the runtime router over galdor's LLM adapters. Each adapter (Anthropic, OpenAI, Google, Bedrock) lives in its own Go module under `providers/<name>/`. Picking between them at startup normally means a switch over an env var; `providerset` owns that switch so your app doesn't.
+`providerset` is the runtime router over galdor's LLM adapters. Each adapter (Anthropic, OpenAI, Google, Bedrock, DeepSeek) lives in its own Go module under `providers/<name>/`. Picking between them at startup normally means a switch over an env var; `providerset` owns that switch so your app doesn't.
 
 It is the closest thing galdor has to LiteLLM's "set a name, get a client" surface. Unlike LiteLLM, the routing is in-process, the dependency tree stays small (you still only pay for the providers you build), and the returned value is a plain `provider.Provider` — the rest of galdor doesn't know it went through a router.
 
@@ -8,11 +8,11 @@ It is the closest thing galdor has to LiteLLM's "set a name, get a client" surfa
 
 ```go
 type Config struct {
-    Provider   string        // "anthropic" | "openai" | "google" | "bedrock"
+    Provider   string        // "anthropic" | "openai" | "google" | "bedrock" | "deepseek"
                              //   "openai-responses": OpenAI over the Responses API
                              //   or an OpenAI-compatible alias:
                              //   "groq" | "together" | "mistral" | "minimax"
-                             //   | "deepseek" | "vllm" | "ollama"
+                             //   | "vllm" | "ollama"
     APIKey     string
     BaseURL    string        // override; honoured by every provider except bedrock
     HTTPClient *http.Client  // optional; falls back to the adapter default
@@ -61,7 +61,6 @@ Aliases resolve to `providers/openai` with a preset `BaseURL`, and with the alia
 | `together` | `https://api.together.xyz/v1`          |
 | `mistral`  | `https://api.mistral.ai/v1`            |
 | `minimax`  | `https://api.minimaxi.chat/v1`         |
-| `deepseek` | `https://api.deepseek.com/v1`          |
 | `vllm`     | `http://localhost:8000/v1`             |
 | `ollama`   | `http://localhost:11434/v1`            |
 
@@ -86,7 +85,8 @@ p, err := providerset.New(providerset.Config{
 
 ## Quirks per provider
 
-- **anthropic**, **openai**, **google** — `APIKey` is required; the adapter rejects an empty value. `BaseURL` and `HTTPClient` pass through.
+- **anthropic**, **openai**, **google**, **deepseek** — `APIKey` is required; the adapter rejects an empty value. `BaseURL` and `HTTPClient` pass through.
+- **deepseek** — builds the native [DeepSeek adapter](../../providers/deepseek/README.md), not the OpenAI-compatible one. Thinking stays off unless `Request.Reasoning` enables it, and web search and URL reading are available as [provider tools](provider-tools.md). Requests go to `BaseURL` + `/chat/completions`; the default is `https://api.deepseek.com`, and a `BaseURL` ending in `/v1` works too.
 - **bedrock** — `APIKey` and `BaseURL` are ignored. Credentials come from the AWS default chain (env vars, `~/.aws/credentials`, IAM role, SSO, EC2/ECS metadata) via `aws-sdk-go-v2/config.LoadDefaultConfig`. Region must be set on that chain (`AWS_REGION` or the active profile); the adapter errors otherwise.
 - **OpenAI-compatible aliases** — `BaseURL` on the Config wins over the table. `vllm` and `ollama` accept a blank `APIKey`.
 
@@ -136,4 +136,4 @@ LLM_PROVIDER=ollama go run .
 ## See also
 
 - [Provider](provider.md) — the `Provider` interface every adapter implements.
-- Each adapter README: [anthropic](../../providers/anthropic/README.md), [openai](../../providers/openai/README.md), [google](../../providers/google/README.md), [bedrock](../../providers/bedrock/README.md).
+- Each adapter README: [anthropic](../../providers/anthropic/README.md), [openai](../../providers/openai/README.md), [google](../../providers/google/README.md), [bedrock](../../providers/bedrock/README.md), [deepseek](../../providers/deepseek/README.md).

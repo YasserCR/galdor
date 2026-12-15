@@ -87,8 +87,10 @@ func inputModality(msgs []schema.Message) string {
 
 // Part types galdor writes beyond the ones the conventions define.
 const (
-	partRedactedReasoning = "galdor.redacted_reasoning"
-	partOther             = "_OTHER"
+	partRedactedReasoning  = "galdor.redacted_reasoning"
+	partProviderToolCall   = "galdor.provider_tool_call"
+	partProviderToolResult = "galdor.provider_tool_result"
+	partOther              = "_OTHER"
 )
 
 // semconvMessage is a message in the conventions' format. CacheControl is
@@ -115,6 +117,10 @@ type semconvPart struct {
 	MimeType     string          `json:"mime_type,omitempty"`
 	URI          string          `json:"uri,omitempty"`
 	Signature    string          `json:"signature,omitempty"`
+	// ProviderTool carries a provider tool part; Grounding a text part's
+	// citations.
+	ProviderTool *schema.ProviderToolContent `json:"provider_tool,omitempty"`
+	Grounding    *schema.Grounding           `json:"grounding,omitempty"`
 }
 
 type semconvToolDef struct {
@@ -132,7 +138,11 @@ func contentParts(content []schema.ContentPart, withReasoning bool) []semconvPar
 	for _, p := range content {
 		switch p.Type {
 		case schema.ContentTypeText:
-			out = append(out, semconvPart{Type: "text", Content: p.Text})
+			out = append(out, semconvPart{Type: "text", Content: p.Text, Grounding: p.Grounding})
+		case schema.ContentTypeProviderToolCall:
+			out = append(out, semconvPart{Type: partProviderToolCall, ProviderTool: p.ProviderTool})
+		case schema.ContentTypeProviderToolResult:
+			out = append(out, semconvPart{Type: partProviderToolResult, ProviderTool: p.ProviderTool})
 		case schema.ContentTypeThinking:
 			if withReasoning {
 				out = append(out, semconvPart{Type: "reasoning", Content: p.Text, Signature: p.Signature})
@@ -199,7 +209,13 @@ func fromParts(parts []semconvPart) ([]schema.ContentPart, []schema.ToolCall, er
 	for _, p := range parts {
 		switch p.Type {
 		case "text":
-			content = append(content, schema.TextPart(p.Content))
+			part := schema.TextPart(p.Content)
+			part.Grounding = p.Grounding
+			content = append(content, part)
+		case partProviderToolCall:
+			content = append(content, schema.ContentPart{Type: schema.ContentTypeProviderToolCall, ProviderTool: p.ProviderTool})
+		case partProviderToolResult:
+			content = append(content, schema.ContentPart{Type: schema.ContentTypeProviderToolResult, ProviderTool: p.ProviderTool})
 		case "reasoning":
 			content = append(content, schema.ContentPart{Type: schema.ContentTypeThinking, Text: p.Content, Signature: p.Signature})
 		case partRedactedReasoning:
