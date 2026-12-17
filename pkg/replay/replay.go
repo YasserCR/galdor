@@ -323,10 +323,13 @@ func fingerprint(model string, msgs []schema.Message, tools []schema.ToolDef, ch
 
 // normalizeMessages makes an empty content list and an absent one hash
 // the same: a recording rebuilt from a trace has no way to tell them
-// apart.
+// apart. It also leaves reasoning out (thinking and redacted thinking
+// parts): it is the model's own output sent back, and a trace recorded
+// without reasoning capture does not have it.
 func normalizeMessages(msgs []schema.Message) []schema.Message {
 	out := make([]schema.Message, len(msgs))
 	for i, m := range msgs {
+		m.Content = withoutReasoning(m.Content)
 		if len(m.Content) == 0 {
 			m.Content = nil
 		}
@@ -334,6 +337,27 @@ func normalizeMessages(msgs []schema.Message) []schema.Message {
 			m.ToolCalls = nil
 		}
 		out[i] = m
+	}
+	return out
+}
+
+// withoutReasoning returns content without its thinking and redacted
+// thinking parts, reusing content when it has none.
+func withoutReasoning(content []schema.ContentPart) []schema.ContentPart {
+	keep := 0
+	for _, p := range content {
+		if p.Type != schema.ContentTypeThinking && p.Type != schema.ContentTypeRedactedThinking {
+			keep++
+		}
+	}
+	if keep == len(content) {
+		return content
+	}
+	out := make([]schema.ContentPart, 0, keep)
+	for _, p := range content {
+		if p.Type != schema.ContentTypeThinking && p.Type != schema.ContentTypeRedactedThinking {
+			out = append(out, p)
+		}
 	}
 	return out
 }

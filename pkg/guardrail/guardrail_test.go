@@ -368,7 +368,12 @@ func TestLLMJudge_ReasoningOnlyIsNothingToJudge(t *testing.T) {
 // truncatingJudge answers like a reasoning model whose output cap ran
 // out while it was thinking: no text, stop reason max_tokens. It keeps
 // the cap it was given.
-type truncatingJudge struct{ maxTokens int }
+// truncatingJudge answers with text (empty by default) cut off by the
+// output cap.
+type truncatingJudge struct {
+	maxTokens int
+	text      string
+}
 
 func (*truncatingJudge) Name() string                        { return "truncating" }
 func (*truncatingJudge) Capabilities() provider.Capabilities { return provider.Capabilities{} }
@@ -377,10 +382,11 @@ func (*truncatingJudge) Stream(context.Context, provider.Request) (provider.Stre
 }
 func (p *truncatingJudge) Generate(_ context.Context, req provider.Request) (*provider.Response, error) {
 	p.maxTokens = *req.MaxTokens
-	return &provider.Response{
-		Message:    schema.Message{Role: schema.RoleAssistant},
-		StopReason: schema.StopReasonMaxTokens,
-	}, nil
+	msg := schema.Message{Role: schema.RoleAssistant}
+	if p.text != "" {
+		msg = schema.AssistantMessage(p.text)
+	}
+	return &provider.Response{Message: msg, StopReason: schema.StopReasonMaxTokens}, nil
 }
 
 func TestLLMJudge_TruncatedReplyIsAnEvalFailure(t *testing.T) {
@@ -395,5 +401,24 @@ func TestLLMJudge_TruncatedReplyIsAnEvalFailure(t *testing.T) {
 	}
 	if p.maxTokens != 2048 {
 		t.Errorf("default cap sent = %d, want 2048", p.maxTokens)
+	}
+}
+
+// A reply cut off after some text but before a clear verdict is an
+// evaluation failure; a clear verdict given before the cut still counts.
+func TestLLMJudge_PartiallyTruncatedReply(t *testing.T) {
+	t.Parallel()
+	err := LLMJudge{Provider: &truncatingJudge{text: "The message mentions a password, so the policy"}, Model: "x"}.
+		CheckInput(context.Background(), schema.UserMessage("hello"))
+	if !errors.Is(err, ErrEvalFailed) || errors.Is(err, ErrBlocked) {
+		t.Fatalf("cut before a verdict: err = %v, want ErrEvalFailed and not a block", err)
+	}
+	if !strings.Contains(err.Error(), "MaxTokens") {
+		t.Errorf("err = %v, want it to name MaxTokens", err)
+	}
+	err = LLMJudge{Provider: &truncatingJudge{text: "BLOCK\n\nThe message shares a"}, Model: "x"}.
+		CheckInput(context.Background(), schema.UserMessage("hello"))
+	if !errors.Is(err, ErrJudgeBlocked) || errors.Is(err, ErrEvalFailed) {
+		t.Errorf("clear verdict before the cut: err = %v, want a block", err)
 	}
 }

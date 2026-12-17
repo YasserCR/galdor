@@ -51,9 +51,11 @@ func (p *Provider) Generate(ctx context.Context, req provider.Request) (*provide
 		})
 	}
 	out := responseFromWire(&msg, raw, wire.kinds)
-	// A json_schema request was sent as a forced tool call; surface the
-	// tool input as the message text so the caller reads JSON.
-	if rf := req.ResponseFormat; rf != nil && rf.Type == provider.ResponseFormatJSONSchema {
+	// On models that take a forced tool, a json_schema request was sent
+	// as one; surface the tool input as the message text so the caller
+	// reads JSON. Other models answer the native format with text, and
+	// their tool calls are the caller's own.
+	if rf := req.ResponseFormat; rf != nil && rf.Type == provider.ResponseFormatJSONSchema && !forcedToolChoiceUnsupported(req.Model) {
 		out = extractStructuredOutput(out, rf.Name)
 	}
 	return out, nil

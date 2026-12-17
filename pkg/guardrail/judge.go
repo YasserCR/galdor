@@ -59,8 +59,8 @@ type LLMJudge struct {
 
 	// MaxTokens caps the judge's output, reasoning included. Default
 	// 2048: the reply is one word, but a reasoning model thinks before it
-	// answers. A judge that runs out of tokens before answering fails the
-	// check with ErrEvalFailed, not as a block.
+	// answers. A judge that runs out of tokens before it gives a clear
+	// verdict fails the check with ErrEvalFailed, not as a block.
 	MaxTokens int
 }
 
@@ -106,7 +106,7 @@ Respond with ONLY the word ALLOW or BLOCK. No prose. No punctuation. No code fen
 		sys += "\n\nPolicy:\n" + j.Rule
 	}
 
-	reply, err := judgecall.Do(ctx, j.Provider, j.Model, sys, subject, maxTok)
+	reply, cut, err := judgecall.Do(ctx, j.Provider, j.Model, sys, subject, maxTok)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrEvalFailed, err)
 	}
@@ -117,6 +117,11 @@ Respond with ONLY the word ALLOW or BLOCK. No prose. No punctuation. No code fen
 	case "BLOCK":
 		return ErrJudgeBlocked
 	default:
+		if cut {
+			// Cut off before a clear verdict: the check could not be
+			// evaluated, which is not a policy block.
+			return fmt.Errorf("%w: %w", ErrEvalFailed, judgecall.Truncated(maxTok))
+		}
 		return fmt.Errorf("%w: unexpected reply %q", ErrJudgeBlocked, strings.TrimSpace(reply.Text()))
 	}
 }

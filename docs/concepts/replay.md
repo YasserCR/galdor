@@ -68,7 +68,7 @@ p = observability.InstrumentProvider(p, tracer,
     observability.WithCaptureContent(true))
 ```
 
-Without `WithCaptureContent(true)`, the spans don't carry `gen_ai.input.messages` and `gen_ai.output.messages`, and `LoadFromStore` returns `ErrNoContent`-wrapped errors. When the model reasons across tool calls, add `WithCaptureReasoning(true)` as well: the reasoning goes back to the model on the next turn, so it is part of the recorded prompt. The CLI surfaces this with a remediation hint:
+Without `WithCaptureContent(true)`, the spans don't carry `gen_ai.input.messages` and `gen_ai.output.messages`, and `LoadFromStore` returns `ErrNoContent`-wrapped errors. The CLI surfaces this with a remediation hint:
 
 ```
 $ galdor scry replay <run-id>
@@ -77,6 +77,8 @@ scry replay: replay: span has no captured content (run with observability.WithCa
 This run was recorded without prompt/completion capture, so it cannot be replayed.
 Re-run with observability.WithCaptureContent(true) to enable replay.
 ```
+
+Reasoning is not needed: replay matches requests without their reasoning parts, so a run recorded without `WithCaptureReasoning(true)` replays too; its replayed responses carry no reasoning.
 
 ## Exporting a fixture from a stored run
 

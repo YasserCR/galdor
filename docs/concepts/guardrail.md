@@ -71,7 +71,7 @@ The judge is prompted to reply with exactly `ALLOW` or `BLOCK`. A judge that exp
 
 The judge sees the whole message, not just its text: the content parts are forwarded verbatim (a vision-capable judge model can vet image parts too), and any tool calls are rendered into the prompt so content smuggled into tool arguments is vetted alongside the prose. A message with nothing to judge — no content parts, no tool calls — passes without a model call.
 
-If the judge's provider call fails, the run still stops (the content stays unvetted), but the error matches `guardrail.ErrEvalFailed` instead of `ErrBlocked`: an outage is not a policy verdict, and metrics that count blocks can tell the two apart. The same goes for a judge that runs out of output tokens before it answers. `MaxTokens` defaults to 2048 and counts the judge's reasoning, which models that think by default spend before the one-word reply.
+If the judge's provider call fails, the run still stops (the content stays unvetted), but the error matches `guardrail.ErrEvalFailed` instead of `ErrBlocked`: an outage is not a policy verdict, and metrics that count blocks can tell the two apart. The same goes for a judge that runs out of output tokens before it gives a clear verdict, with or without some text first; a verdict given before the cut stands. `MaxTokens` defaults to 2048 and counts the judge's reasoning, which models that think by default spend before the one-word reply.
 
 ## Self-description for observability
 

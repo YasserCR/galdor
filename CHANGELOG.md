@@ -12,6 +12,44 @@ metadata).
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-16
+
+### Fixed
+- **`providers/openai` with `APIResponses`: models that do not reason
+  work.** Every request asked for the encrypted reasoning
+  (`include: ["reasoning.encrypted_content"]`), which OpenAI rejects for
+  models without reasoning: on `gpt-4.1-mini` and the other GPT-4,
+  GPT-3.5 and ChatGPT models, each call failed with `Encrypted content is
+  not supported with this model`. The request now asks for it only from
+  models outside those families; a gateway prefix such as `openai/` is
+  ignored.
+- **`pkg/observability`: reasoning is recorded only with
+  `WithCaptureReasoning`.** With `WithCaptureContent` alone, the
+  reasoning of earlier assistant turns, sent back in a request, was still
+  recorded in `gen_ai.input.messages`. It is now left out there unless
+  `WithCaptureReasoning` is set, as it already was from
+  `gen_ai.output.messages`.
+- **`pkg/replay`: runs recorded without reasoning replay.** Requests are
+  matched without their reasoning parts, so a run recorded without
+  `WithCaptureReasoning` replays even when the model sent reasoning back
+  between turns. Fixtures recorded with reasoning keep matching.
+- **LLM judges cut off after some text are reported as cut off.** A judge
+  that reached `MaxTokens` after writing some text, but before giving its
+  verdict, was read as a block in `guardrail.LLMJudge` and as a score of 0
+  in `eval.LLMJudge`. Both now report it as a judge that ran out of
+  tokens, naming `MaxTokens`: `ErrEvalFailed` in `guardrail`, a scorer
+  error in `eval`. A verdict given before the cut still counts.
+- **`providers/anthropic`: native structured output leaves tool calls
+  alone.** On models that take the format natively (Claude Opus and
+  Sonnet 5.5 and later, Fable and Mythos 5.1 and later), `Generate` still
+  ran the unwrapping meant for the forced-tool form, so a call to one of
+  the caller's tools named like the schema (or `structured_output` for an
+  unnamed schema) was rewritten into the message text. It now unwraps
+  only on models that receive the forced tool.
+- **`providers/google`: the thinking-level integration test asks a
+  question that needs thinking.** At low effort Gemini answered `17*23`
+  without thinking, so the test, which expects a thought summary, failed.
+
 ## [1.11.0] - 2026-12-14
 
 ### Added
@@ -1764,7 +1802,8 @@ First tagged release. Delivers Phases 0–10 of the roadmap, including:
 
 See [ROADMAP.md](ROADMAP.md) for the full surface delivered.
 
-[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.11.1...HEAD
+[1.11.1]: https://github.com/YasserCR/galdor/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/YasserCR/galdor/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/YasserCR/galdor/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/YasserCR/galdor/compare/v1.8.0...v1.9.0

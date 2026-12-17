@@ -149,8 +149,8 @@ type LLMJudge struct {
 
 	// MaxTokens caps the judge's output, reasoning included. Default
 	// 2048: the reply is a number, but a reasoning model thinks before it
-	// answers. A judge that runs out of tokens before answering makes
-	// Score return an error, not a zero score.
+	// answers. A judge that runs out of tokens before it gives a score
+	// makes Score return an error, not a zero score.
 	MaxTokens int
 }
 
@@ -183,12 +183,15 @@ Respond with ONLY a single integer between 0 and 100. No prose. No punctuation. 
 	}
 	user := buildJudgeUserPrompt(c, actual)
 
-	resp, err := judgecall.Do(ctx, j.Provider, j.Model, sys, schema.UserMessage(user), maxTok)
+	resp, cut, err := judgecall.Do(ctx, j.Provider, j.Model, sys, schema.UserMessage(user), maxTok)
 	if err != nil {
 		return Score{}, fmt.Errorf("llm_judge: %w", err)
 	}
 	raw := resp.Text()
 	n, ok := parseJudgeScore(raw)
+	if !ok && cut {
+		return Score{}, fmt.Errorf("llm_judge: %w", judgecall.Truncated(maxTok))
+	}
 	if !ok {
 		return Score{Value: 0, Pass: false, Explanation: "could not parse score from judge reply: " + raw}, nil
 	}

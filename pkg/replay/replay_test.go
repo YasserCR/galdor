@@ -183,6 +183,40 @@ func TestProvider_FingerprintStableAcrossSerialization(t *testing.T) {
 	}
 }
 
+// TestProvider_FingerprintIgnoresReasoning verifies a recording whose
+// request was captured without reasoning matches a live request that
+// sends reasoning back, and the reverse.
+func TestProvider_FingerprintIgnoresReasoning(t *testing.T) {
+	t.Parallel()
+	thinking := schema.ThinkingPart("chain of thought")
+	thinking.Signature = "sig"
+	redacted := schema.ContentPart{Type: schema.ContentTypeRedactedThinking, Signature: "opaque"}
+	withReasoning := recordedCall([]schema.Message{
+		schema.UserMessage("u"),
+		{Role: schema.RoleAssistant, Content: []schema.ContentPart{thinking, redacted, schema.TextPart("a")}},
+		{Role: schema.RoleAssistant, Content: []schema.ContentPart{thinking}, ToolCalls: []schema.ToolCall{{ID: "c1", Name: "t", Arguments: json.RawMessage(`{}`)}}},
+	}, "x")
+	without := recordedCall([]schema.Message{
+		schema.UserMessage("u"),
+		{Role: schema.RoleAssistant, Content: []schema.ContentPart{schema.TextPart("a")}},
+		{Role: schema.RoleAssistant, ToolCalls: []schema.ToolCall{{ID: "c1", Name: "t", Arguments: json.RawMessage(`{}`)}}},
+	}, "x")
+	fpA, err := withReasoning.Fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fpB, err := without.Fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fpA != fpB {
+		t.Errorf("reasoning changed the fingerprint:\n%s\n%s", fpA, fpB)
+	}
+	if len(withReasoning.Prompt[1].Content) != 3 {
+		t.Error("fingerprinting modified the recorded messages")
+	}
+}
+
 func TestProvider_ResponseIsDeepCopied(t *testing.T) {
 	t.Parallel()
 	prompt := []schema.Message{schema.UserMessage("hi")}

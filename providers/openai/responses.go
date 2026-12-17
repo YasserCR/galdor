@@ -69,6 +69,24 @@ func (p *Provider) generateResponses(ctx context.Context, req provider.Request) 
 	return out, nil
 }
 
+// nonReasoningFamilies are the model ID prefixes of OpenAI models that
+// do not reason. They reject a request that asks for encrypted reasoning.
+var nonReasoningFamilies = []string{"gpt-4", "gpt-3.5", "chatgpt-"}
+
+// reasons reports whether model reasons, so its reasoning can be asked
+// back encrypted. A gateway prefix ("openai/gpt-4.1-mini") is ignored.
+// Model IDs outside the known non-reasoning families count as reasoning
+// models, as current OpenAI models are.
+func reasons(model string) bool {
+	id := strings.ToLower(model[strings.LastIndex(model, "/")+1:])
+	for _, family := range nonReasoningFamilies {
+		if strings.HasPrefix(id, family) {
+			return false
+		}
+	}
+	return true
+}
+
 // buildResponsesRequest translates a galdor provider.Request into the
 // Responses API wire shape.
 func buildResponsesRequest(req provider.Request, stream bool) (*respRequest, error) {
@@ -87,8 +105,10 @@ func buildResponsesRequest(req provider.Request, stream bool) (*respRequest, err
 		Stream:          stream,
 		// Nothing is stored server-side, so reasoning comes back
 		// encrypted to be replayed on the next turn.
-		Store:   false,
-		Include: []string{"reasoning.encrypted_content"},
+		Store: false,
+	}
+	if reasons(req.Model) {
+		out.Include = []string{"reasoning.encrypted_content"}
 	}
 
 	for _, m := range req.Messages {

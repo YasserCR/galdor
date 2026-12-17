@@ -28,13 +28,14 @@ var ErrTruncated = errors.New("the judge ran out of output tokens before it answ
 // Do runs one judge call — the system prompt plus a single user message,
 // capped at maxTokens — and returns the judge's reply message. A reply
 // cut off by the cap before it has any text is an error matching
-// ErrTruncated.
-func Do(ctx context.Context, p provider.Provider, model, system string, user schema.Message, maxTokens int) (schema.Message, error) {
+// ErrTruncated. A reply cut off after some text is returned; when the
+// caller cannot read a verdict in it, it reports Truncated(maxTokens).
+func Do(ctx context.Context, p provider.Provider, model, system string, user schema.Message, maxTokens int) (reply schema.Message, cut bool, err error) {
 	if p == nil {
-		return schema.Message{}, errors.New("judge provider is nil")
+		return schema.Message{}, false, errors.New("judge provider is nil")
 	}
 	if model == "" {
-		return schema.Message{}, errors.New("judge model is empty")
+		return schema.Message{}, false, errors.New("judge model is empty")
 	}
 	resp, err := p.Generate(ctx, provider.Request{
 		Model:     model,
@@ -45,10 +46,17 @@ func Do(ctx context.Context, p provider.Provider, model, system string, user sch
 		},
 	})
 	if err != nil {
-		return schema.Message{}, err
+		return schema.Message{}, false, err
 	}
-	if resp.StopReason == schema.StopReasonMaxTokens && strings.TrimSpace(resp.Message.Text()) == "" {
-		return schema.Message{}, fmt.Errorf("%w (MaxTokens %d)", ErrTruncated, maxTokens)
+	cut = resp.StopReason == schema.StopReasonMaxTokens
+	if cut && strings.TrimSpace(resp.Message.Text()) == "" {
+		return schema.Message{}, true, Truncated(maxTokens)
 	}
-	return resp.Message, nil
+	return resp.Message, cut, nil
+}
+
+// Truncated is the error for a judge reply cut off by maxTokens before
+// it gave a verdict. It matches ErrTruncated.
+func Truncated(maxTokens int) error {
+	return fmt.Errorf("%w (MaxTokens %d)", ErrTruncated, maxTokens)
 }

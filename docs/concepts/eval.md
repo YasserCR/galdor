@@ -188,7 +188,7 @@ See [`examples/trial-suite`](../../examples/trial-suite/) for a complete suite.
 
 - A scorer that returns an error degrades to `{Value: 0, Pass: false}` with the error in `Explanation`. The case still produces a result; the report stays well-formed.
 - `Regex` is a pointer (`*Regex`) because it memoizes the compiled pattern. The value form won't compile against `Scorer`.
-- `LLMJudge.PassThreshold` defaults to 0.7. `MaxTokens` defaults to 2048 and counts the judge's reasoning, which models that think by default spend before they answer. A judge that runs out of tokens before it answers is a scorer error that names `MaxTokens`, not a score of 0.
+- `LLMJudge.PassThreshold` defaults to 0.7. `MaxTokens` defaults to 2048 and counts the judge's reasoning, which models that think by default spend before they answer. A judge that runs out of tokens before it gives a score, with or without some text first, is a scorer error that names `MaxTokens`, not a score of 0.
 - `RunAndExit` treats a nil `MinPass` as 1.0 (strictest). Set it with `eval.Threshold(0.9)` for realistic agent eval, or `eval.Threshold(0)` for report-only (never fails on pass rate). Values outside [0,1] are a setup error.
 - `TimeoutPerCase` counts a hit as an *error*, not a *fail*, so it can be diagnosed separately from a wrong answer.
 - The runner doesn't recover panics inside `Subject`. Wrap your subject if your agent can panic; `go test`'s harness recovers at the test boundary.

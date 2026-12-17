@@ -286,10 +286,12 @@ func fromSemconv(sm semconvMessage) (schema.Message, error) {
 // gen_ai.input.messages. System messages stay in place with role
 // "system": galdor carries them in the chat history, which the
 // conventions record there rather than in gen_ai.system_instructions.
-func encodeInputMessages(msgs []schema.Message) string {
+// Reasoning sent back with earlier assistant turns is included only with
+// withReasoning.
+func encodeInputMessages(msgs []schema.Message, withReasoning bool) string {
 	out := make([]semconvMessage, 0, len(msgs))
 	for _, m := range msgs {
-		out = append(out, toSemconv(m, true))
+		out = append(out, toSemconv(m, withReasoning))
 	}
 	return encodeJSON(out)
 }

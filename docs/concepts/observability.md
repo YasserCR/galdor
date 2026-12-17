@@ -78,7 +78,7 @@ final, err := r.InvokeWith(ctx, state, graph.RunOptions[State]{
 
 `WithCaptureContent(true)` records the request messages as `gen_ai.input.messages`, the response as `gen_ai.output.messages` and the tools offered as `gen_ai.tool.definitions`, in the semantic conventions' JSON format, which trace backends render and [replay](replay.md) reads. Passed to `InstrumentTool` or `InstrumentRegistry`, it records each call's `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. **Off by default** — prompts routinely contain PII, customer data, or proprietary instructions. Turn it on for local debugging, eval runs, or when you intend to drive replay later.
 
-`WithCaptureReasoning(true)` adds the model's reasoning to `gen_ai.output.messages` as `reasoning` parts. On its own, without `WithCaptureContent`, the output message carries only the reasoning. Also off by default.
+`WithCaptureReasoning(true)` adds the model's reasoning as `reasoning` parts: to `gen_ai.output.messages` for the response and, together with `WithCaptureContent`, to `gen_ai.input.messages` for the earlier assistant turns a request sends back. On its own, without `WithCaptureContent`, the output message carries only the reasoning. Also off by default: without it, no reasoning is recorded anywhere.
 
 ### The content format
 

@@ -146,3 +146,42 @@ func TestInstrumentProvider_StreamCapturesReasoning(t *testing.T) {
 		t.Errorf("gen_ai.output.messages = %s, want %s", got, want)
 	}
 }
+
+// TestInstrumentProvider_InputReasoningOptIn verifies the reasoning of an
+// earlier assistant turn, sent back in the request, is recorded in
+// gen_ai.input.messages only with WithCaptureReasoning.
+func TestInstrumentProvider_InputReasoningOptIn(t *testing.T) {
+	t.Parallel()
+	thinking := schema.ThinkingPart("private chain of thought")
+	thinking.Signature = "sig-1"
+	req := provider.Request{
+		Model: "test-model",
+		Messages: []schema.Message{
+			schema.UserMessage("q"),
+			{Role: schema.RoleAssistant, Content: []schema.ContentPart{thinking, schema.TextPart("a")}},
+			schema.UserMessage("q2"),
+		},
+	}
+	for _, withReasoning := range []bool{false, true} {
+		exp, tp := newRecorder(t)
+		opts := []InstrumentOption{WithCaptureContent(true)}
+		if withReasoning {
+			opts = append(opts, WithCaptureReasoning(true))
+		}
+		p := InstrumentProvider(fakeProvider{resp: &reasoningResp}, tp.Tracer("test"), opts...)
+		if _, err := p.Generate(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		_ = tp.ForceFlush(context.Background())
+		in, ok := findAttr(exp.GetSpans()[0].Attributes, AttrGenAIInputMessages)
+		if !ok {
+			t.Fatalf("withReasoning=%v: gen_ai.input.messages absent", withReasoning)
+		}
+		if got := strings.Contains(in, "private chain of thought"); got != withReasoning {
+			t.Errorf("withReasoning=%v: input reasoning recorded = %v: %s", withReasoning, got, in)
+		}
+		if !strings.Contains(in, `"content":"a"`) {
+			t.Errorf("withReasoning=%v: assistant text missing: %s", withReasoning, in)
+		}
+	}
+}

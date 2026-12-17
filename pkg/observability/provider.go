@@ -38,14 +38,15 @@ func WithCaptureContent(enabled bool) InstrumentOption {
 	return func(o *instrumentOpts) { o.captureContent = enabled }
 }
 
-// WithCaptureReasoning adds the model's reasoning to
-// gen_ai.output.messages, as reasoning parts. It applies together with
-// WithCaptureContent. The reasoning is read from the thinking parts of
-// the response message, so it only appears when the provider surfaces
-// them. Off by default because reasoning is frequently more sensitive
-// than the final answer. Replaying a run whose model reasoned across
-// tool calls needs it, since the reasoning goes back to the model on the
-// next turn.
+// WithCaptureReasoning records the model's reasoning, as reasoning
+// parts: in gen_ai.output.messages for the response and, with
+// WithCaptureContent, in gen_ai.input.messages for the earlier assistant
+// turns the request sends back. The reasoning is read from thinking
+// parts, so it only appears when the provider surfaces them. Off by
+// default because reasoning is frequently more sensitive than the final
+// answer; without it no reasoning is recorded anywhere. Replay matches
+// requests without their reasoning, so a run recorded without it still
+// replays.
 func WithCaptureReasoning(enabled bool) InstrumentOption {
 	return func(o *instrumentOpts) { o.captureReasoning = enabled }
 }
@@ -138,7 +139,7 @@ func (i *instrumentedProvider) startSpan(ctx context.Context, req provider.Reque
 		span.SetAttributes(attribute.String(AttrGaldorSpanLabel, label))
 	}
 	if i.opts.captureContent {
-		captureRequestContent(span, req)
+		captureRequestContent(span, req, i.opts.captureReasoning)
 	}
 	return ctx, span, c
 }
@@ -227,9 +228,11 @@ func setResponseAttrs(span trace.Span, id, model string, stop schema.StopReason,
 }
 
 // captureRequestContent records the request messages, the tools offered
-// and the tool choice. Gated by the caller on WithCaptureContent.
-func captureRequestContent(span trace.Span, req provider.Request) {
-	if v := encodeInputMessages(req.Messages); v != "" {
+// and the tool choice. Gated by the caller on WithCaptureContent. The
+// reasoning of earlier assistant turns, sent back in the messages, is
+// recorded only with withReasoning (WithCaptureReasoning).
+func captureRequestContent(span trace.Span, req provider.Request, withReasoning bool) {
+	if v := encodeInputMessages(req.Messages, withReasoning); v != "" {
 		span.SetAttributes(attribute.String(AttrGenAIInputMessages, v))
 	}
 	if v := encodeToolDefinitions(req.Tools); v != "" {

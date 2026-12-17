@@ -74,6 +74,45 @@ func TestGenerate_StructuredOutput(t *testing.T) {
 	}
 }
 
+// TestGenerate_NativeStructuredOutputKeepsToolCalls verifies that on a
+// model that takes the native format, a call to the caller's own tool
+// that shares the schema's name stays a tool call: the structured JSON
+// arrives as text there, so nothing is unwrapped.
+func TestGenerate_NativeStructuredOutputKeepsToolCalls(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5",
+			"content":[{"type":"tool_use","id":"tu_1","name":"person","input":{"query":"Ada"}}],
+			"stop_reason":"tool_use",
+			"usage":{"input_tokens":5,"output_tokens":7}
+		}`)
+	}))
+	defer srv.Close()
+
+	p := newTestProvider(t, srv)
+	resp, err := p.Generate(context.Background(), provider.Request{
+		Model:    "claude-sonnet-5-5",
+		Messages: []schema.Message{schema.UserMessage("Look up Ada")},
+		Tools:    []schema.ToolDef{{Name: "person", Description: "look up a person", Schema: json.RawMessage(`{"type":"object"}`)}},
+		ResponseFormat: &provider.ResponseFormat{
+			Type:   provider.ResponseFormatJSONSchema,
+			Schema: json.RawMessage(`{"type":"object"}`),
+			Name:   "person",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Message.ToolCalls) != 1 || resp.Message.ToolCalls[0].Name != "person" {
+		t.Fatalf("tool call rewritten: calls %+v, text %q", resp.Message.ToolCalls, resp.Message.Text())
+	}
+	if resp.Message.Text() != "" {
+		t.Errorf("Message.Text() = %q, want no text", resp.Message.Text())
+	}
+}
+
 // TestGenerateStructured_EndToEnd drives the generic helper through the
 // real adapter against a fake server.
 func TestGenerateStructured_EndToEnd(t *testing.T) {

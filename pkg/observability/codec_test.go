@@ -39,7 +39,7 @@ func TestMessagesRoundTrip(t *testing.T) {
 		{Role: schema.RoleAssistant, ToolCalls: []schema.ToolCall{{ID: "c4", Name: "x", Arguments: json.RawMessage(`{}`)}}},
 		{Role: schema.RoleUser, Content: []schema.ContentPart{{Type: "audio", Text: "future part type"}}},
 	}
-	got, err := DecodeInputMessages(encodeInputMessages(msgs))
+	got, err := DecodeInputMessages(encodeInputMessages(msgs, true))
 	if err != nil {
 		t.Fatal(err)
 	}

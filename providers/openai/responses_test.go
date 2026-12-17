@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -144,6 +145,35 @@ func TestBuildResponsesRequest_StructuredAndImage(t *testing.T) {
 	}
 	if len(parts) != 2 || parts[0].Type != "input_text" || parts[1].Type != "input_image" || parts[1].ImageURL != "https://x/y.png" {
 		t.Errorf("parts = %+v", parts)
+	}
+}
+
+func TestBuildResponsesRequest_EncryptedReasoningOnlyForReasoningModels(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		model string
+		want  bool
+	}{
+		{"gpt-6-luna", true},
+		{"gpt-5.4-nano", true},
+		{"o4-mini", true},
+		{"some-future-model", true},
+		{"gpt-4.1-mini", false},
+		{"gpt-4o", false},
+		{"GPT-4-turbo", false},
+		{"gpt-3.5-turbo", false},
+		{"chatgpt-4o-latest", false},
+		{"openai/gpt-4.1-mini", false},
+		{"openai/gpt-6-luna", true},
+	} {
+		req, err := buildResponsesRequest(provider.Request{Model: tc.model, Messages: []schema.Message{schema.UserMessage("hi")}}, false)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.model, err)
+		}
+		got := slices.Contains(req.Include, "reasoning.encrypted_content")
+		if got != tc.want {
+			t.Errorf("%s: include encrypted reasoning = %v, want %v", tc.model, got, tc.want)
+		}
 	}
 }
 

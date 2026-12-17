@@ -159,10 +159,10 @@ func TestIntegration_ThinkingLevel(t *testing.T) {
 	defer cancel()
 	maxTokens := 2048
 	resp, err := p.Generate(ctx, provider.Request{
-		Model:     "gemini-3.8-flash",
+		Model:     "gemini-3.5-flash-lite",
 		MaxTokens: &maxTokens,
 		Reasoning: &provider.ReasoningConfig{Enabled: true, Effort: provider.ReasoningEffortLow},
-		Messages:  []schema.Message{schema.UserMessage("What is 17*23? Reply with the number.")},
+		Messages:  []schema.Message{schema.UserMessage("A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. Take the price of the ball in cents, multiply it by 37, then add the number of days in a leap-year February. Reply with the final number only.")},
 	})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)

@@ -620,7 +620,12 @@ func TestLoadDataset_RejectsEmptyMetadata(t *testing.T) {
 // truncatingJudge answers like a reasoning model whose output cap ran
 // out while it was thinking: no text, stop reason max_tokens. It keeps
 // the cap it was given.
-type truncatingJudge struct{ maxTokens int }
+// truncatingJudge answers with text (empty by default) cut off by the
+// output cap.
+type truncatingJudge struct {
+	maxTokens int
+	text      string
+}
 
 func (*truncatingJudge) Name() string                        { return "truncating" }
 func (*truncatingJudge) Capabilities() provider.Capabilities { return provider.Capabilities{} }
@@ -629,10 +634,11 @@ func (*truncatingJudge) Stream(context.Context, provider.Request) (provider.Stre
 }
 func (p *truncatingJudge) Generate(_ context.Context, req provider.Request) (*provider.Response, error) {
 	p.maxTokens = *req.MaxTokens
-	return &provider.Response{
-		Message:    schema.Message{Role: schema.RoleAssistant},
-		StopReason: schema.StopReasonMaxTokens,
-	}, nil
+	msg := schema.Message{Role: schema.RoleAssistant}
+	if p.text != "" {
+		msg = schema.AssistantMessage(p.text)
+	}
+	return &provider.Response{Message: msg, StopReason: schema.StopReasonMaxTokens}, nil
 }
 
 func TestLLMJudge_TruncatedReplyIsAnError(t *testing.T) {
@@ -663,5 +669,21 @@ func TestLLMJudge_ScoresReasonedReply(t *testing.T) {
 	}
 	if !got.Pass || got.Value != 0.92 {
 		t.Errorf("Score = %+v, want 0.92 and a pass", got)
+	}
+}
+
+// A reply cut off after some text but before a score is an error, not a
+// zero score; a score given before the cut still counts.
+func TestLLMJudge_PartiallyTruncatedReply(t *testing.T) {
+	t.Parallel()
+	_, err := eval.LLMJudge{Provider: &truncatingJudge{text: "The answer covers the main points but"}, Model: "x"}.
+		Score(context.Background(), eval.Case{Input: "q"}, "a")
+	if err == nil || !strings.Contains(err.Error(), "MaxTokens") {
+		t.Fatalf("cut before a score: err = %v, want an error that names MaxTokens", err)
+	}
+	got, err := eval.LLMJudge{Provider: &truncatingJudge{text: "Reasoning first. Score: 80"}, Model: "x"}.
+		Score(context.Background(), eval.Case{Input: "q"}, "a")
+	if err != nil || got.Value != 0.8 {
+		t.Errorf("score before the cut: got %+v, err %v; want 0.8", got, err)
 	}
 }
