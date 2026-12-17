@@ -12,6 +12,18 @@ metadata).
 
 ## [Unreleased]
 
+## [1.11.2] - 2026-12-17
+
+### Fixed
+- **`memory/okf`: `WriteBundle` keeps edits made to the typed concepts.**
+  After `LoadBundle`, a concept edited through `All` or `Lookup` was
+  written back with its loaded values: the deprecated `Concepts` field
+  still held the documents as they were read, and `WriteBundle` applied
+  them over the edit, so the example under Writing in the OKF guide lost
+  its changes without an error. A document in `Concepts` is now applied
+  only when it differs from what `LoadBundle` read, so edits made through
+  either form are written.
+
 ## [1.11.1] - 2026-12-16
 
 ### Fixed
@@ -1802,7 +1814,8 @@ First tagged release. Delivers Phases 0–10 of the roadmap, including:
 
 See [ROADMAP.md](ROADMAP.md) for the full surface delivered.
 
-[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.11.1...HEAD
+[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.11.2...HEAD
+[1.11.2]: https://github.com/YasserCR/galdor/compare/v1.11.1...v1.11.2
 [1.11.1]: https://github.com/YasserCR/galdor/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/YasserCR/galdor/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/YasserCR/galdor/compare/v1.9.0...v1.10.0

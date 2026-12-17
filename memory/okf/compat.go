@@ -161,9 +161,20 @@ func sameDocument(a, b memory.Document) bool {
 	return a.ID == b.ID && a.Text == b.Text && maps.Equal(a.Metadata, b.Metadata)
 }
 
+// documentID is the concept id a document stands for: its ID, or its
+// source path without the extension.
+func documentID(d memory.Document) string {
+	if d.ID != "" {
+		return d.ID
+	}
+	return strings.TrimSuffix(d.Source, ".md")
+}
+
 // conceptsToWrite returns the concepts WriteBundle writes: All, with the
 // changes made to their forms in the deprecated Concepts field applied,
-// and a new concept for each document there that All lacks.
+// and a new concept for each document there that All lacks. A document is
+// a change when it differs from the form LoadBundle read, so edits made
+// to the typed concepts in All are kept.
 func (b *Bundle) conceptsToWrite() []*Concept {
 	if len(b.Concepts) == 0 {
 		return b.All
@@ -171,10 +182,7 @@ func (b *Bundle) conceptsToWrite() []*Concept {
 	byID := make(map[string]memory.Document, len(b.Concepts))
 	var order []string
 	for _, d := range b.Concepts {
-		id := d.ID
-		if id == "" {
-			id = strings.TrimSuffix(d.Source, ".md")
-		}
+		id := documentID(d)
 		if _, dup := byID[id]; !dup {
 			order = append(order, id)
 		}
@@ -184,8 +192,14 @@ func (b *Bundle) conceptsToWrite() []*Concept {
 	seen := make(map[string]bool, len(b.All))
 	for _, c := range b.All {
 		seen[c.ID] = true
-		if d, ok := byID[c.ID]; ok && !sameDocument(d, c.Document()) {
-			c = applyDocument(c, d)
+		if d, ok := byID[c.ID]; ok {
+			base, read := b.loaded[c.ID]
+			if !read {
+				base = c.Document()
+			}
+			if !sameDocument(d, base) {
+				c = applyDocument(c, d)
+			}
 		}
 		out = append(out, c)
 	}

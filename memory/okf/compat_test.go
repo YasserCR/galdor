@@ -94,3 +94,53 @@ func TestCompat_WriteBundleAppliesDocumentEdits(t *testing.T) {
 		t.Errorf("added concept: %s, %v", added, err)
 	}
 }
+
+func TestCompat_WriteBundleKeepsTypedEdits(t *testing.T) {
+	b := loadBundle(t)
+	c, ok := b.Lookup("references/metrics/mrr")
+	if !ok {
+		t.Fatal("concept not found")
+	}
+	c.Description = "Edited through the typed concept."
+	c.Status = StatusDeprecated
+	c.SupersededBy = "/references/metrics/arpu.md"
+	c.Verified = append(c.Verified, Verification{By: "human:ana", At: "2026-12-13T10:00:00Z"})
+
+	out := t.TempDir()
+	if err := WriteBundle(out, b); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadBundle(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := reloaded.Lookup("references/metrics/mrr")
+	if !ok {
+		t.Fatal("concept not written")
+	}
+	if got.Description != "Edited through the typed concept." || got.Status != StatusDeprecated ||
+		got.SupersededBy != "/references/metrics/arpu.md" || len(got.Verified) != len(c.Verified) {
+		t.Errorf("typed edits lost: description %q, status %q, superseded_by %q, verified %d of %d",
+			got.Description, got.Status, got.SupersededBy, len(got.Verified), len(c.Verified))
+	}
+}
+
+func TestCompat_WriteBundleAppliesInPlaceDocumentEdits(t *testing.T) {
+	b := loadBundle(t)
+	for i := range b.Concepts {
+		if b.Concepts[i].ID == "references/metrics/mrr" {
+			b.Concepts[i].Metadata[MetaDesc] = "Edited in place."
+		}
+	}
+	out := t.TempDir()
+	if err := WriteBundle(out, b); err != nil {
+		t.Fatal(err)
+	}
+	edited, err := os.ReadFile(filepath.Join(out, "references/metrics/mrr.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(edited), "description: Edited in place.") {
+		t.Errorf("edited concept:\n%s", edited)
+	}
+}

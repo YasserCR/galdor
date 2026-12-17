@@ -105,6 +105,11 @@ type Bundle struct {
 	// Warnings collects every non-fatal issue found while loading.
 	Warnings []string
 
+	// loaded holds the memory.Document form of each concept as LoadBundle
+	// read it, keyed by concept id, so WriteBundle applies only the
+	// documents in Concepts that were changed after loading.
+	loaded map[string]memory.Document
+
 	// files are all Markdown files read, for Validate.
 	files []*mdFile
 	ix    bundleIndex
@@ -256,6 +261,10 @@ func LoadBundleFS(fsys fs.FS, root string) (*Bundle, error) {
 	b.linkConcepts()
 	b.locateComputations(read)
 	b.Concepts = b.Documents()
+	b.loaded = make(map[string]memory.Document, len(b.All))
+	for _, d := range b.Documents() {
+		b.loaded[documentID(d)] = d
+	}
 	return b, nil
 }
 
