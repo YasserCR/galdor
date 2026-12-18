@@ -101,6 +101,10 @@ both, the adapter does not send the web search tool. Instead:
   as `Sources`, not as `Grounding` on the answer's text.
 - A reply searches in at most 4 turns; past that the model is told to
   answer with what it has.
+- `ToolChoiceRequired` is met by a search call, as a provider tool call
+  meets it on Anthropic and OpenAI: the turns after a search are not
+  forced. `ToolChoiceNone` allows no calls, the `web_search` function's
+  included.
 
 URL reading (`deepseek_read_url`) stays a native tool: DeepSeek takes it
 together with functions.
@@ -130,8 +134,9 @@ go test -tags=integration -race ./...
 ## Notes and gotchas
 
 - `Capabilities().PromptCaching` is **false**: DeepSeek caches prompt
-  prefixes on its own and ignores `schema.CacheControl`. Cache hits are
-  still reported in `Usage.CacheReadTokens`.
+  prefixes on its own, so a request carrying `schema.CacheControl` is
+  rejected with `provider.ErrUnsupported`. Cache hits are still reported
+  in `Usage.CacheReadTokens`.
 - With thinking on, DeepSeek ignores `Temperature`, and
   `deepseek-flash` raises a `TopP` below 0.95 to 0.95.
 - The model's thinking is not streamed as deltas: it arrives as a

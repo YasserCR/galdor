@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
@@ -47,6 +48,14 @@ type Input struct {
 	MaxTokens     *int     `json:"max_tokens,omitempty"`
 	StopSequences []string `json:"stop_sequences,omitempty"`
 	ForceToolUse  bool     `json:"force_tool_use,omitempty"`
+
+	// ProviderTools declares tools the provider runs itself, such as
+	// web search, on every model call. Their calls and results stay in
+	// the assistant messages. When the provider pauses a long turn
+	// (schema.StopReasonPauseTurn), the workflow sends the conversation
+	// back so the model continues; each continuation counts toward
+	// MaxIterations.
+	ProviderTools []schema.ProviderTool `json:"provider_tools,omitempty"`
 
 	// ApprovalTools names the tools whose calls wait for a person's
 	// decision, sent with the ApproveUpdate update, before they run.
@@ -187,6 +196,9 @@ func run(ctx workflow.Context, opts WorkflowOptions, in Input) (Result, error) {
 		return Result{Messages: st.Messages, Usage: st.Usage, Iterations: st.Iterations}
 	}
 
+	// pausedText keeps the text of the paused replies of the current
+	// turn, so FinalText holds the whole turn's answer.
+	var pausedText strings.Builder
 	for {
 		if calls := pending(st.Messages); len(calls) > 0 {
 			if st.Iterations >= maxIter {
@@ -215,6 +227,7 @@ func run(ctx workflow.Context, opts WorkflowOptions, in Input) (Result, error) {
 		if st.TokenBudget > 0 && st.Usage.Total() >= st.TokenBudget {
 			r := res()
 			r.StoppedAtBudget = true
+			r.FinalText = pausedText.String()
 			return r, nil
 		}
 		if st.Compact {
@@ -229,6 +242,7 @@ func run(ctx workflow.Context, opts WorkflowOptions, in Input) (Result, error) {
 			Model: st.Model, Messages: st.Messages,
 			Temperature: st.Temperature, TopP: st.TopP, MaxTokens: st.MaxTokens,
 			StopSequences: st.StopSequences, ForceToolUse: st.ForceToolUse,
+			ProviderTools: st.ProviderTools,
 		}).Get(ctx, &out)
 		if err != nil {
 			return res(), err
@@ -236,11 +250,24 @@ func run(ctx workflow.Context, opts WorkflowOptions, in Input) (Result, error) {
 		st.Messages = append(st.Messages, out.Message)
 		st.Usage = st.Usage.Add(out.Usage)
 		st.Iterations++
+		if out.StopReason == schema.StopReasonPauseTurn && len(out.Message.ToolCalls) == 0 {
+			// A paused turn continues when the provider gets the
+			// conversation back with the paused reply appended.
+			pausedText.WriteString(out.Message.Text())
+			if st.Iterations >= maxIter {
+				r := res()
+				r.StoppedAtIterationCap = true
+				r.FinalText = pausedText.String()
+				return r, nil
+			}
+			continue
+		}
 		if len(out.Message.ToolCalls) == 0 {
 			r := res()
-			r.FinalText = out.Message.Text()
+			r.FinalText = pausedText.String() + out.Message.Text()
 			return r, nil
 		}
+		pausedText.Reset()
 	}
 }
 

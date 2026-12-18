@@ -214,8 +214,9 @@ keeping the cost of a full run well under one US cent.
 
 - `Capabilities().PromptCaching` is **false** even though OpenAI does
   cache prompt prefixes automatically. The capability flag specifically
-  means "`schema.CacheControl` hints are honored", and OpenAI silently
-  ignores them. Token reuse is still visible in
+  means "`schema.CacheControl` hints are honored": OpenAI does not take
+  them, so a request carrying one is rejected with
+  `provider.ErrUnsupported`. Token reuse is still visible in
   `Usage.CacheReadTokens` when the provider reports
   `prompt_tokens_details.cached_tokens`.
 - Some OpenAI-compatible providers do not implement `stream_options`.

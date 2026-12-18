@@ -189,6 +189,11 @@ Respond with ONLY a single integer between 0 and 100. No prose. No punctuation. 
 	}
 	raw := resp.Text()
 	n, ok := parseJudgeScore(raw)
+	if cut {
+		// A reply cut off mid-sentence is no score, whatever numbers it
+		// got to: only a score on a line the judge finished counts.
+		n, ok = completeLineScore(raw)
+	}
 	if !ok && cut {
 		return Score{}, fmt.Errorf("llm_judge: %w", judgecall.Truncated(maxTok))
 	}
@@ -319,9 +324,38 @@ var judgeScoreLine = regexp.MustCompile(`(?i)^(?:(?:final\s+)?score\s*[:=]?\s*)?
 // finalLineScore returns the score on raw's last line when that line
 // holds nothing else, markdown emphasis and a closing period aside.
 func finalLineScore(raw string) (int, bool) {
-	last := raw[strings.LastIndexByte(raw, '\n')+1:]
-	last = strings.Trim(strings.TrimSpace(last), "*_`. ")
-	m := judgeScoreLine.FindStringSubmatch(last)
+	return lineScore(raw[strings.LastIndexByte(raw, '\n')+1:])
+}
+
+// completeLineScore reads the score of a reply cut off by the token
+// limit: its last line may be unfinished, so only the lines before it
+// count, and they must agree.
+func completeLineScore(raw string) (int, bool) {
+	lines := strings.Split(strings.TrimLeft(raw, "\n"), "\n")
+	score, found := 0, false
+	for _, l := range lines[:len(lines)-1] {
+		n, ok := lineScore(l)
+		switch {
+		case !ok:
+		case !found:
+			score, found = n, true
+		case n != score:
+			return 0, false
+		}
+	}
+	return clampScore(score), found
+}
+
+// lineScore returns the score when line holds only a score, markdown
+// emphasis ("**Score:** 92") and a closing period aside.
+func lineScore(line string) (int, bool) {
+	line = strings.Map(func(r rune) rune {
+		if r == '*' || r == '_' || r == '`' {
+			return -1
+		}
+		return r
+	}, line)
+	m := judgeScoreLine.FindStringSubmatch(strings.Trim(strings.TrimSpace(line), "#. "))
 	if m == nil {
 		return 0, false
 	}

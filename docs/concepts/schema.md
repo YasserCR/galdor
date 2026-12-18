@@ -137,7 +137,7 @@ The `ToolCallID` on each tool-result message must match the `ID` on the originat
 
 ### 5. Hint at prompt caching
 
-For providers that support it (Anthropic today), attach a `CacheControl` directive to the last message of the prefix you want cached. Providers that don't support caching silently ignore the hint.
+For providers that support it (Anthropic today), attach a `CacheControl` directive to the last message of the prefix you want cached. Providers without `PromptCaching` in their capabilities reject the request with `provider.ErrUnsupported`; `Capabilities.ValidateRequest` catches that locally if you'd rather not spend the round trip.
 
 ```go
 msgs[0].CacheControl = schema.EphemeralCache()

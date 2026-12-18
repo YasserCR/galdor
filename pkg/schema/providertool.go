@@ -75,7 +75,7 @@ type ProviderToolContent struct {
 	// Container identifies the sandbox a code execution ran in, when the
 	// provider keeps one across requests. The adapter sends it back so
 	// later code sees the files and state earlier code left. Set on code
-	// execution results.
+	// execution calls and results.
 	Container string `json:"container,omitempty"`
 
 	// Provider names the API that produced this content, such as

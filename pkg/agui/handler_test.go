@@ -19,10 +19,19 @@ import (
 	"github.com/YasserCR/galdor/pkg/tool"
 )
 
-// turn is one scripted model reply: text and tool calls.
+// turn is one scripted model reply: text and tool calls, or a paused
+// turn the provider continues on the next call.
 type turn struct {
-	text  string
-	calls []schema.ToolCall
+	text   string
+	calls  []schema.ToolCall
+	paused bool
+}
+
+func (t turn) stop() schema.StopReason {
+	if t.paused {
+		return schema.StopReasonPauseTurn
+	}
+	return ""
 }
 
 // fakeProvider replays scripted turns, streaming them when stream is set.
@@ -35,7 +44,7 @@ type fakeProvider struct {
 
 func (*fakeProvider) Name() string { return "fake" }
 func (p *fakeProvider) Capabilities() provider.Capabilities {
-	return provider.Capabilities{ToolCalling: true, Streaming: p.stream}
+	return provider.Capabilities{ToolCalling: true, Streaming: p.stream, ProviderTools: true}
 }
 
 func (p *fakeProvider) next(req provider.Request) (turn, error) {
@@ -59,7 +68,7 @@ func (p *fakeProvider) Generate(_ context.Context, req provider.Request) (*provi
 	if t.text != "" {
 		msg.Content = []schema.ContentPart{schema.ThinkingPart("pondering"), schema.TextPart(t.text)}
 	}
-	return &provider.Response{Message: msg, Usage: schema.Usage{InputTokens: 7, OutputTokens: 3}}, nil
+	return &provider.Response{Message: msg, StopReason: t.stop(), Usage: schema.Usage{InputTokens: 7, OutputTokens: 3}}, nil
 }
 
 func (p *fakeProvider) Stream(_ context.Context, req provider.Request) (provider.StreamReader, error) {
@@ -79,7 +88,7 @@ func (p *fakeProvider) Stream(_ context.Context, req provider.Request) (provider
 			provider.Event{Type: provider.EventToolCallDelta, ToolCallDelta: &provider.ToolCallDelta{ID: c.ID, Name: c.Name, ArgumentsDelta: a[:len(a)/2]}},
 			provider.Event{Type: provider.EventToolCallDelta, ToolCallDelta: &provider.ToolCallDelta{ID: c.ID, ArgumentsDelta: a[len(a)/2:]}})
 	}
-	evs = append(evs, provider.Event{Type: provider.EventMessageStop, Usage: schema.Usage{InputTokens: 7, OutputTokens: 3}})
+	evs = append(evs, provider.Event{Type: provider.EventMessageStop, StopReason: t.stop(), Usage: schema.Usage{InputTokens: 7, OutputTokens: 3}})
 	return &sliceStream{evs: evs}, nil
 }
 
@@ -433,5 +442,37 @@ func TestHandler_MessageConversion(t *testing.T) {
 	}
 	if msgs[3].Text() != "error: timeout\npartial" {
 		t.Fatalf("tool error: %q", msgs[3].Text())
+	}
+}
+
+// A paused turn makes several replies in one model call; each reaches
+// the client once, streamed or not.
+func TestHandler_PausedTurnRepliesReachTheClient(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		name := map[bool]string{true: "streaming", false: "generate"}[stream]
+		t.Run(name, func(t *testing.T) {
+			p := &fakeProvider{stream: stream, turns: []turn{
+				{text: "Searching the web. ", paused: true},
+				{text: "Go 1.27 is out."},
+			}}
+			h, err := agui.NewHandler(agui.Config{Agent: agent.Config{Provider: p, Model: "m",
+				ProviderTools: []schema.ProviderTool{{Kind: schema.ProviderToolWebSearch}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var text strings.Builder
+			starts := 0
+			for _, ev := range run(t, h, userHello) {
+				switch ev["type"] {
+				case agui.EventTextMessageContent:
+					text.WriteString(ev["delta"].(string))
+				case agui.EventTextMessageStart:
+					starts++
+				}
+			}
+			if text.String() != "Searching the web. Go 1.27 is out." || starts != 2 {
+				t.Fatalf("text %q in %d messages, want both replies, once each", text.String(), starts)
+			}
+		})
 	}
 }

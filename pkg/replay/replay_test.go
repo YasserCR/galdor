@@ -631,3 +631,42 @@ func TestEndToEnd_RecordAndReplayWithTools(t *testing.T) {
 		t.Errorf("replayed text = %q", final.FinalText)
 	}
 }
+
+// TestProvider_ProviderToolPartsAreDeepCopied checks that a caller
+// changing a returned reply's provider tool parts or citations can't
+// reach the recording's stored copy.
+func TestProvider_ProviderToolPartsAreDeepCopied(t *testing.T) {
+	t.Parallel()
+	prompt := []schema.Message{schema.UserMessage("hi")}
+	cited := schema.TextPart("Go 1.27 is out.")
+	cited.Grounding = &schema.Grounding{Citations: []schema.Citation{{URL: "https://orig"}}, Raw: json.RawMessage(`{"a":1}`)}
+	call := replay.RecordedCall{Prompt: prompt, Response: &provider.Response{Message: schema.Message{
+		Role: schema.RoleAssistant,
+		Content: []schema.ContentPart{
+			schema.ProviderToolResultPart(schema.ProviderToolContent{ID: "s1", Sources: []schema.Source{{URL: "https://orig"}}, Raw: json.RawMessage(`{"b":2}`)}),
+			cited,
+		},
+	}}}
+	p := replay.NewProvider([]replay.RecordedCall{call}, replay.ModeStrict)
+	resp, err := p.Generate(context.Background(), provider.Request{Messages: prompt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Message.Content[0].ProviderTool.Sources[0].URL = "MUTATED"
+	resp.Message.Content[0].ProviderTool.Raw[1] = 'X'
+	resp.Message.Content[1].Grounding.Citations[0].URL = "MUTATED"
+	resp.Message.Content[1].Grounding.Raw[1] = 'X'
+
+	p.Reset()
+	again, err := p.Generate(context.Background(), provider.Request{Messages: prompt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt, g := again.Message.Content[0].ProviderTool, again.Message.Content[1].Grounding
+	if pt.Sources[0].URL != "https://orig" || string(pt.Raw) != `{"b":2}` {
+		t.Errorf("provider tool content was shared: %+v", pt)
+	}
+	if g.Citations[0].URL != "https://orig" || string(g.Raw) != `{"a":1}` {
+		t.Errorf("grounding was shared: %+v", g)
+	}
+}

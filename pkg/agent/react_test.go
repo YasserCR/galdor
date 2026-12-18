@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -562,5 +563,46 @@ func TestReAct_OutputGuardAllowsCleanAnswer(t *testing.T) {
 	}
 	if final != "fine answer" {
 		t.Errorf("FinalText = %q", final)
+	}
+}
+
+// choiceRecorder replays a plan and records each request's tool choice.
+type choiceRecorder struct {
+	scriptedProvider
+	choices []provider.ToolChoice
+}
+
+func (p *choiceRecorder) Generate(ctx context.Context, req provider.Request) (*provider.Response, error) {
+	p.choices = append(p.choices, req.ToolChoice)
+	return p.scriptedProvider.Generate(ctx, req)
+}
+
+// ForceToolUse forces the first model turn after a user message only:
+// once a tool has run, the model is free to answer, and a new user
+// message is forced again.
+func TestReAct_ForceToolUseForcesTheFirstTurnOnly(t *testing.T) {
+	t.Parallel()
+	callAdd := schema.Message{Role: schema.RoleAssistant, ToolCalls: []schema.ToolCall{
+		{ID: "c1", Name: "add", Arguments: json.RawMessage(`{"a":2,"b":3}`)},
+	}}
+	p := &choiceRecorder{scriptedProvider: scriptedProvider{Plan: []schema.Message{
+		callAdd, schema.AssistantMessage("It is 5."),
+		callAdd, schema.AssistantMessage("Still 5."),
+	}}}
+	ag, err := NewReAct(Config{Provider: p, Tools: toolsRegistry(t), Model: "x", ForceToolUse: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := ag.Invoke(context.Background(), State{Messages: []schema.Message{schema.UserMessage("2+3?")}})
+	if err != nil || st.FinalText != "It is 5." || st.StoppedAtIterationCap {
+		t.Fatalf("final %q capped %v err %v", st.FinalText, st.StoppedAtIterationCap, err)
+	}
+	st.Messages = append(st.Messages, schema.UserMessage("again?"))
+	if st, err = ag.Invoke(context.Background(), st); err != nil || st.FinalText != "Still 5." {
+		t.Fatalf("second turn: final %q err %v", st.FinalText, err)
+	}
+	want := []provider.ToolChoice{provider.ToolChoiceRequired, provider.ToolChoiceAuto, provider.ToolChoiceRequired, provider.ToolChoiceAuto}
+	if !reflect.DeepEqual(p.choices, want) {
+		t.Errorf("tool choices = %v, want %v", p.choices, want)
 	}
 }

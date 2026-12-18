@@ -321,3 +321,18 @@ func jsonEqual(t *testing.T, a, b []byte) bool {
 	yb, _ := json.Marshal(y)
 	return bytes.Equal(xb, yb)
 }
+
+// TestCacheControlRejected checks that a cache-control hint, which
+// DeepSeek has no way to honor, is rejected before any request is sent.
+func TestCacheControlRejected(t *testing.T) {
+	p := server(t, 500, `{}`, nil)
+	msg := schema.UserMessage("q")
+	msg.CacheControl = schema.EphemeralCache()
+	req := provider.Request{Model: "m", Messages: []schema.Message{msg}}
+	if _, err := p.Generate(context.Background(), req); !errors.Is(err, provider.ErrUnsupported) {
+		t.Errorf("Generate err = %v, want ErrUnsupported", err)
+	}
+	if _, err := p.Stream(context.Background(), req); !errors.Is(err, provider.ErrUnsupported) {
+		t.Errorf("Stream err = %v, want ErrUnsupported", err)
+	}
+}

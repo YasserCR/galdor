@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -254,5 +255,89 @@ func TestWorkflow_ContinueAsNew(t *testing.T) {
 func TestNewActivities_RequiresProvider(t *testing.T) {
 	if _, err := temporalagent.NewActivities(temporalagent.ActivitiesConfig{}); err == nil {
 		t.Fatal("missing provider must fail")
+	}
+}
+
+// ForceToolUse forces the first model turn only: once a tool has run,
+// the model is free to answer.
+func TestWorkflow_ForceToolUseForcesTheFirstTurnOnly(t *testing.T) {
+	p := &scripted{plan: []schema.Message{calls(refund("a", 30)), schema.AssistantMessage("Refunded 30.")}}
+	e := env(t, p, temporalagent.ActivitiesConfig{})
+	in := input("refund")
+	in.ForceToolUse = true
+	e.ExecuteWorkflow(temporalagent.WorkflowName, in)
+	if r := result(t, e); r.FinalText != "Refunded 30." {
+		t.Fatalf("result %+v", r)
+	}
+	if len(p.reqs) != 2 || p.reqs[0].ToolChoice != provider.ToolChoiceRequired || p.reqs[1].ToolChoice != provider.ToolChoiceAuto {
+		t.Errorf("tool choices = %v, %v", p.reqs[0].ToolChoice, p.reqs[len(p.reqs)-1].ToolChoice)
+	}
+}
+
+// pausing replays replies with their stop reasons.
+type pausing struct {
+	scripted
+	stops []schema.StopReason
+}
+
+func (p *pausing) Capabilities() provider.Capabilities {
+	return provider.Capabilities{ToolCalling: true, ProviderTools: true}
+}
+
+func (p *pausing) Generate(ctx context.Context, req provider.Request) (*provider.Response, error) {
+	resp, err := p.scripted.Generate(ctx, req)
+	if err == nil {
+		resp.StopReason = p.stops[p.calls-1]
+	}
+	return resp, err
+}
+
+func searchReply(text, id string) schema.Message {
+	return schema.Message{Role: schema.RoleAssistant, Content: []schema.ContentPart{
+		schema.ProviderToolCallPart(schema.ProviderToolContent{ID: id, Kind: schema.ProviderToolWebSearch, Name: "web_search",
+			Input: json.RawMessage(`{"query":"go"}`), Raw: json.RawMessage(`{"type":"server_tool_use"}`)}),
+		schema.ProviderToolResultPart(schema.ProviderToolContent{ID: id, Kind: schema.ProviderToolWebSearch, Name: "web_search",
+			Sources: []schema.Source{{URL: "https://go.dev"}}}),
+		{Type: schema.ContentTypeText, Text: text, Grounding: &schema.Grounding{Citations: []schema.Citation{{URL: "https://go.dev", Start: 0, End: 2}}}},
+	}}
+}
+
+// Provider tools reach every model call, a paused turn is resumed, and
+// the provider tool parts come through the workflow unchanged.
+func TestWorkflow_ProviderToolsAndPausedTurn(t *testing.T) {
+	p := &pausing{
+		scripted: scripted{plan: []schema.Message{searchReply("Go 1.27 ", "s1"), searchReply("is out.", "s2")}},
+		stops:    []schema.StopReason{schema.StopReasonPauseTurn, schema.StopReasonEndTurn},
+	}
+	e := env(t, p, temporalagent.ActivitiesConfig{})
+	in := input("latest go?")
+	in.ProviderTools = []schema.ProviderTool{{Kind: schema.ProviderToolWebSearch}}
+	e.ExecuteWorkflow(temporalagent.WorkflowName, in)
+	r := result(t, e)
+	if r.FinalText != "Go 1.27 is out." || r.Iterations != 2 || r.StoppedAtIterationCap {
+		t.Fatalf("result %+v", r)
+	}
+	for i, q := range p.reqs {
+		if len(q.ProviderTools) != 1 {
+			t.Errorf("request %d provider tools = %v", i, q.ProviderTools)
+		}
+	}
+	if got := p.reqs[1].Messages[1]; !reflect.DeepEqual(got, searchReply("Go 1.27 ", "s1")) {
+		t.Errorf("paused reply sent back as %+v", got)
+	}
+}
+
+func TestWorkflow_PausedTurnStopsAtTheIterationCap(t *testing.T) {
+	p := &pausing{
+		scripted: scripted{plan: []schema.Message{searchReply("one ", "s1"), searchReply("two ", "s2")}},
+		stops:    []schema.StopReason{schema.StopReasonPauseTurn, schema.StopReasonPauseTurn},
+	}
+	e := env(t, p, temporalagent.ActivitiesConfig{})
+	in := input("q")
+	in.MaxIterations = 2
+	in.ProviderTools = []schema.ProviderTool{{Kind: schema.ProviderToolWebSearch}}
+	e.ExecuteWorkflow(temporalagent.WorkflowName, in)
+	if r := result(t, e); !r.StoppedAtIterationCap || r.FinalText != "one two " || p.calls != 2 {
+		t.Fatalf("result %+v calls %d", r, p.calls)
 	}
 }

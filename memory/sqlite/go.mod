@@ -3,7 +3,7 @@ module github.com/YasserCR/galdor/memory/sqlite
 go 1.26.12
 
 require (
-	github.com/YasserCR/galdor v1.11.2
+	github.com/YasserCR/galdor v1.12.0
 	modernc.org/sqlite v1.64.0
 )
 

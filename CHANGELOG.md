@@ -12,6 +12,72 @@ metadata).
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-17
+
+### Added
+- **`agent.PlanExecuteConfig.ProviderTools`.** The executor of each step
+  runs with the provider tools, such as web search, and resumes a paused
+  turn as the ReAct agent does. The planner and replanner run without
+  them.
+- **`temporalagent.Input.ProviderTools`.** A durable run sends the
+  provider tools on every model call, and resumes a turn the provider
+  paused (`schema.StopReasonPauseTurn`); each continuation counts toward
+  `MaxIterations`, and `FinalText` holds the text of the whole turn.
+
+### Fixed
+- **`pkg/agent`: `ForceToolUse` lets the model answer.** It set
+  `ToolChoiceRequired` on every model call, not only the first as
+  documented: the agent called tools until `MaxIterations` and ended with
+  `ErrMaxIterations` and no answer. The first model turn after each user
+  message is forced; once a tool result follows it, the choice is
+  `ToolChoiceAuto`. `temporalagent` does the same.
+- **`pkg/guardrail` and `pkg/eval`: a judge cut off by `MaxTokens` is
+  read only from the lines it finished.** A verdict word or a number in
+  the sentence the cut stopped ("The user wants to block spam senders,
+  which", "Score: 8") was taken as the verdict or the score. Only a
+  finished line counts now; without one, the error names `MaxTokens` as
+  before. A last line with Markdown emphasis on its label
+  ("**Verdict:** ALLOW", "**Score:** 92") is now read as a verdict or a
+  score.
+- **`pkg/guardrail`: `LLMJudge` judges a reply that used provider
+  tools.** The provider tool parts and citations of the judged message
+  went to the judge in a user turn, which Anthropic refuses
+  (`server_tool_use` blocks can only be in `assistant` messages): the
+  guard failed with `ErrEvalFailed`. The judge now sees the text alone.
+- **`pkg/agui`: every reply of a paused turn reaches the client.** When
+  a provider paused a long turn, the agent resumed it within one model
+  step and the handler sent only the last reply; on `Generate` the text
+  of the earlier ones never reached the client.
+- **`pkg/observability`: a stream's recorded reply has its tool calls.**
+  When the terminal event carried the message without the tool calls the
+  deltas had built, the span recorded the reply without them, unlike what
+  `CollectStream` returns.
+- **`pkg/replay`: replies are deep-copied.** Provider tool parts and
+  citations of a recorded reply were shared with the caller, so changing
+  them changed the recording.
+- **`pkg/provider`: `StripThinkingBlocks` and `ExtractThinkingBlocks`
+  keep citations on their text.** Removing a think block moved the text
+  but not the citation offsets, which then marked the wrong span; a
+  citation inside a think block is dropped.
+- **`providers/google`: search and URL metadata are kept with code
+  execution.** A reply that ran code dropped the search queries and
+  sources Gemini returns only in its metadata.
+- **Streams take a large provider tool result.** Anthropic, OpenAI,
+  Google and DeepSeek streams read SSE lines of up to 4 MiB, so a
+  fetched document of a few megabytes, which arrives in one line, failed
+  the stream. Lines of up to 64 MiB are read.
+- **`providers/anthropic`: a paused code execution keeps its
+  container.** A turn paused before the code ran ended on the call, which
+  did not carry the container, so the continuation went out without it.
+- **`providers/anthropic`: structured output keeps provider tools.** On
+  models that take structured output as a forced tool, the request
+  dropped the declared provider tools, so a history that used them was
+  rejected. They stay declared and do not run in that request.
+- **Docs: what a `CacheControl` hint does on a provider without prompt
+  caching.** The docs said it was ignored; the request is rejected with
+  `provider.ErrUnsupported`. Whether a provider tool call meets
+  `ToolChoiceRequired` is now documented per provider.
+
 ## [1.11.2] - 2026-12-17
 
 ### Fixed
@@ -1814,7 +1880,8 @@ First tagged release. Delivers Phases 0–10 of the roadmap, including:
 
 See [ROADMAP.md](ROADMAP.md) for the full surface delivered.
 
-[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.11.2...HEAD
+[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/YasserCR/galdor/compare/v1.11.2...v1.12.0
 [1.11.2]: https://github.com/YasserCR/galdor/compare/v1.11.1...v1.11.2
 [1.11.1]: https://github.com/YasserCR/galdor/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/YasserCR/galdor/compare/v1.10.0...v1.11.0

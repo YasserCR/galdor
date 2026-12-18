@@ -681,7 +681,16 @@ func TestLLMJudge_PartiallyTruncatedReply(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "MaxTokens") {
 		t.Fatalf("cut before a score: err = %v, want an error that names MaxTokens", err)
 	}
-	got, err := eval.LLMJudge{Provider: &truncatingJudge{text: "Reasoning first. Score: 80"}, Model: "x"}.
+	// A number on the line the cut stopped is no score: the line is
+	// unfinished ("Score: 8" may have been going to read 80).
+	for _, text := range []string{"The candidate lists 3", "Reasoning first. Score: 8"} {
+		_, cutErr := eval.LLMJudge{Provider: &truncatingJudge{text: text}, Model: "x"}.
+			Score(context.Background(), eval.Case{Input: "q"}, "a")
+		if cutErr == nil || !strings.Contains(cutErr.Error(), "MaxTokens") {
+			t.Errorf("cut mid-line %q: err = %v, want an error that names MaxTokens", text, cutErr)
+		}
+	}
+	got, err := eval.LLMJudge{Provider: &truncatingJudge{text: "**Score:** 80\n\nReasoning: the answer covers"}, Model: "x"}.
 		Score(context.Background(), eval.Case{Input: "q"}, "a")
 	if err != nil || got.Value != 0.8 {
 		t.Errorf("score before the cut: got %+v, err %v; want 0.8", got, err)

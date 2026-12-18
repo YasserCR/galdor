@@ -398,6 +398,23 @@ func cloneResponse(r *provider.Response) *provider.Response {
 				}
 				part.Image = &img
 			}
+			if part.ProviderTool != nil {
+				pt := *part.ProviderTool
+				pt.Input = cloneRaw(pt.Input)
+				pt.Raw = cloneRaw(pt.Raw)
+				if pt.Sources != nil {
+					pt.Sources = append([]schema.Source(nil), pt.Sources...)
+				}
+				part.ProviderTool = &pt
+			}
+			if part.Grounding != nil {
+				g := *part.Grounding
+				g.Raw = cloneRaw(g.Raw)
+				if g.Citations != nil {
+					g.Citations = append([]schema.Citation{}, g.Citations...)
+				}
+				part.Grounding = &g
+			}
 			parts[i] = part
 		}
 		out.Message.Content = parts
@@ -420,3 +437,11 @@ func cloneResponse(r *provider.Response) *provider.Response {
 
 // Compile-time assertion: Provider satisfies provider.Provider.
 var _ provider.Provider = (*Provider)(nil)
+
+// cloneRaw copies raw JSON, keeping nil as nil.
+func cloneRaw(b json.RawMessage) json.RawMessage {
+	if b == nil {
+		return nil
+	}
+	return append(json.RawMessage{}, b...)
+}

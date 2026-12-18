@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/YasserCR/galdor/pkg/provider"
@@ -127,5 +128,33 @@ func TestReAct_ProviderToolsNeedTheCapability(t *testing.T) {
 	}
 	if err := (provider.Capabilities{ProviderTools: true}).ValidateRequest(req); err != nil {
 		t.Fatalf("err = %v with the capability", err)
+	}
+}
+
+// The executor sub-agent of a plan carries the provider tools, resumes a
+// paused step, and the planner and replanner run without them.
+func TestPlanAndExecute_ExecutorRunsProviderTools(t *testing.T) {
+	t.Parallel()
+	p := &pausingProvider{
+		replies: []schema.Message{
+			schema.AssistantMessage(`["find the latest Go release"]`),
+			searchReply("Searching. ", "s1"),
+			searchReply("Go 1.27.5.", "s2"),
+			schema.AssistantMessage(`{"plan": [], "final": "Go 1.27.5 is the latest."}`),
+		},
+		stops: []schema.StopReason{schema.StopReasonEndTurn, schema.StopReasonPauseTurn, schema.StopReasonEndTurn, schema.StopReasonEndTurn},
+	}
+	final, err := RunPlanAndExecute(context.Background(), PlanExecuteConfig{Provider: p, Model: "m", ProviderTools: webSearch}, "latest Go?")
+	if err != nil || final != "Go 1.27.5 is the latest." {
+		t.Fatalf("final %q, err %v", final, err)
+	}
+	var with []int
+	for i, r := range p.reqs {
+		if len(r.ProviderTools) > 0 {
+			with = append(with, i)
+		}
+	}
+	if !reflect.DeepEqual(with, []int{1, 2}) {
+		t.Errorf("requests with provider tools = %v, want the executor's [1 2]", with)
 	}
 }

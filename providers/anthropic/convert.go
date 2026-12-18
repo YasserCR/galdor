@@ -169,15 +169,17 @@ func buildRequest(req provider.Request, stream bool) (*messageRequest, error) {
 	// Other models express a schema-constrained request as a single forced
 	// tool whose input_schema is the requested schema. The model "calls"
 	// the tool with the structured result, which Generate unwraps back
-	// into the message text. This overrides any caller-supplied
-	// tools/tool_choice.
+	// into the message text. This overrides any caller-supplied function
+	// tools and tool_choice. Server tools stay declared: the forced call
+	// keeps them from running, but a history holding their blocks is
+	// only accepted alongside them.
 	if rf := req.ResponseFormat; rf != nil && rf.Type == provider.ResponseFormatJSONSchema && !noForcedTool {
 		name := structuredToolName(rf.Name)
-		out.Tools = []wireTool{{
+		out.Tools = append([]wireTool{{
 			Name:        name,
 			Description: "Respond by calling this tool with the structured result.",
 			InputSchema: rf.Schema,
-		}}
+		}}, declared...)
 		out.ToolChoice = &wireToolChoice{Type: "tool", Name: name}
 	}
 

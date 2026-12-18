@@ -25,7 +25,7 @@ To use a provider-specific version or option, set `Native` to the provider's own
  Native: json.RawMessage(`{"type":"web_search_20250305","name":"web_search","max_uses":3}`)}
 ```
 
-In an agent, set `agent.Config.ProviderTools`; every model call in the run carries them.
+In an agent, set `agent.Config.ProviderTools`; every model call in the run carries them. `agent.PlanExecuteConfig.ProviderTools` gives them to the executor of each step, and `temporalagent.Input.ProviderTools` to every model call of a durable run.
 
 ```go
 a, err := agent.NewReAct(agent.Config{
@@ -94,7 +94,7 @@ Keep the same `ProviderTools` on every request of a conversation.
 
 ## Paused turns
 
-A provider can stop a long turn partway and ask to be resumed: the reply has `StopReason` `schema.StopReasonPauseTurn` and no tool calls. The agent resumes it on its own (each resumption counts as an iteration). When you call `Generate` yourself, append the reply and send the request again.
+A provider can stop a long turn partway and ask to be resumed: the reply has `StopReason` `schema.StopReasonPauseTurn` and no tool calls. The agent and `temporalagent` resume it on their own (each resumption counts as an iteration). When you call `Generate` yourself, append the reply and send the request again.
 
 ## With function tools
 
@@ -115,7 +115,7 @@ Provider spans record the reply's web searches as `galdor.usage.web_searches`, a
 
 - **Code containers expire.** Anthropic keeps a code-execution container for 30 days; OpenAI's expire after 20 minutes idle. A history that refers to an expired container fails on the next request.
 - **Provider tools are billed by the provider**, per call or as tokens, on top of the model's tokens.
-- **`ToolChoice` applies to function tools only.** A provider tool cannot be forced.
+- **A provider tool cannot be forced.** `ToolChoice` names no provider tool. Whether a provider tool call meets `ToolChoiceRequired` is the provider's rule: on Anthropic, OpenAI and DeepSeek it does, so the reply may search and answer without calling a function; Gemini requires a function call.
 
 ## See also
 

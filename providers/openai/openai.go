@@ -124,7 +124,8 @@ func (p *Provider) Name() string { return p.name }
 // Capabilities implements provider.Provider.
 //
 // PromptCaching is reported as false because OpenAI's caching is automatic
-// and does not honor schema.CacheControl hints — they are silently ignored.
+// and does not honor schema.CacheControl hints: a request carrying one is
+// rejected with provider.ErrUnsupported.
 // MaxContextTokens varies by model; the reported value is a conservative
 // floor across current models. Callers that need an exact context
 // window should consult the model card directly.

@@ -33,6 +33,7 @@ type Input struct {
     MaxTokens     *int
     StopSequences []string
     ForceToolUse  bool
+    ProviderTools []schema.ProviderTool // web search, fetch, code the provider runs
     ApprovalTools []string // tools whose calls wait for a decision
     Compact       bool     // run the compaction activity before each model call
 }
@@ -109,6 +110,8 @@ The update is rejected for a call ID that is not waiting. A denied call does not
 ### 4. Long runs
 
 Every model call carries the whole conversation, and Temporal caps a payload at 2 MB by default. For long runs, set `ActivitiesConfig.Compact` and `Input.Compact` so the conversation is shortened before each model call, or configure external payload storage on the client and worker.
+
+`Input.ProviderTools` declares tools the provider runs on its own servers, such as web search, on every model call. When the provider pauses a long turn (`schema.StopReasonPauseTurn`), the workflow sends the conversation back so the model continues; each continuation counts toward `MaxIterations`. See [Provider tools](provider-tools.md).
 
 When the server suggests it, the workflow continues as new after a tool turn, carrying the conversation, usage and decisions, so its history stays short.
 

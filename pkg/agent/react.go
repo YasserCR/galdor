@@ -55,9 +55,10 @@ type State struct {
 
 	// StoppedAtIterationCap is set when the loop terminated because it
 	// hit MaxIterations while the model's last turn still had pending
-	// tool calls — i.e. the run was truncated, not completed. FinalText
-	// will be a best-effort value (often empty) in that case. Run
-	// surfaces this as ErrMaxIterations.
+	// tool calls, or was a paused turn the provider had yet to finish —
+	// i.e. the run was truncated, not completed. FinalText will be a
+	// best-effort value (often empty) in that case. Run surfaces this as
+	// ErrMaxIterations.
 	StoppedAtIterationCap bool
 
 	// Usage totals the tokens the model calls of this run reported,
@@ -131,9 +132,10 @@ func messagesDigest(msgs []schema.Message) string {
 }
 
 // ErrMaxIterations is returned by Run when the loop stopped at
-// MaxIterations with tool calls still pending, so an empty result isn't
-// mistaken for a completed (empty) answer.
-var ErrMaxIterations = errors.New("agent: stopped at MaxIterations with tool calls still pending")
+// MaxIterations with tool calls still pending or a paused turn
+// unfinished, so an empty result isn't mistaken for a completed (empty)
+// answer.
+var ErrMaxIterations = errors.New("agent: stopped at MaxIterations before the turn finished")
 
 // ErrTokenBudget is returned by Run when the loop stopped because the
 // run had used Config.TokenBudget tokens.
@@ -187,9 +189,11 @@ type Config struct {
 	StopSequences []string
 
 	// ForceToolUse, when true, sets provider.Request.ToolChoice to
-	// ToolChoiceRequired so the first model turn must invoke a tool.
-	// Useful for "always answer through tools" agents; default is
-	// ToolChoiceAuto when Tools is set, none otherwise. Some models reject
+	// ToolChoiceRequired so the first model turn after each user message
+	// must invoke a tool; once a tool result follows that message, the
+	// choice is ToolChoiceAuto and the model can answer. Useful for
+	// "always answer through tools" agents; default is ToolChoiceAuto
+	// when Tools is set, none otherwise. Some models reject
 	// a forced tool choice and get "auto" instead (see the provider's
 	// docs); there the tool call is not guaranteed.
 	ForceToolUse bool
@@ -428,7 +432,7 @@ func NewReAct(cfg Config) (*graph.Runnable[State], error) {
 				StopSequences: cfg.StopSequences,
 			}
 			switch {
-			case cfg.ForceToolUse && len(toolDefs) > 0:
+			case cfg.ForceToolUse && len(toolDefs) > 0 && !toolsRanSinceUser(s.Messages):
 				req.ToolChoice = provider.ToolChoiceRequired
 			case len(toolDefs) > 0:
 				req.ToolChoice = provider.ToolChoiceAuto
@@ -656,4 +660,18 @@ func sameMessages(a, b []schema.Message) bool {
 		return false
 	}
 	return messagesDigest(a) == messagesDigest(b)
+}
+
+// toolsRanSinceUser reports whether a tool result follows the last user
+// message of msgs.
+func toolsRanSinceUser(msgs []schema.Message) bool {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		switch msgs[i].Role {
+		case schema.RoleTool:
+			return true
+		case schema.RoleUser:
+			return false
+		}
+	}
+	return false
 }

@@ -147,3 +147,31 @@ func TestCapabilities_StructuredOutputEnabled(t *testing.T) {
 		t.Error("anthropic should report StructuredOutput = true")
 	}
 }
+
+// TestStructuredOutput_KeepsProviderTools checks that the forced tool a
+// JSON schema becomes replaces the function tools only: provider tools
+// stay declared, so a history holding their blocks is accepted.
+func TestStructuredOutput_KeepsProviderTools(t *testing.T) {
+	t.Parallel()
+	w, err := buildRequest(provider.Request{
+		Model:         "claude-haiku-4-5",
+		Messages:      []schema.Message{schema.UserMessage("q")},
+		Tools:         []schema.ToolDef{{Name: "lookup", Schema: json.RawMessage(`{"type":"object"}`)}},
+		ProviderTools: []schema.ProviderTool{{Kind: schema.ProviderToolWebSearch}},
+		ResponseFormat: &provider.ResponseFormat{
+			Type: provider.ResponseFormatJSONSchema, Name: "r", Schema: json.RawMessage(`{"type":"object"}`),
+		},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(w.Tools)
+	var tools []map[string]any
+	_ = json.Unmarshal(b, &tools)
+	if len(tools) != 2 || tools[0]["name"] != "r" || tools[1]["type"] != "web_search_20250305" {
+		t.Errorf("tools = %s, want the forced tool and the web search", b)
+	}
+	if w.ToolChoice == nil || w.ToolChoice.Type != "tool" || w.ToolChoice.Name != "r" {
+		t.Errorf("tool_choice = %+v", w.ToolChoice)
+	}
+}

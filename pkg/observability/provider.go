@@ -425,8 +425,18 @@ func (s *instrumentedStream) Close() error {
 // assembledMessage returns the streamed reply: the adapter's terminal
 // message when it carries text or tool calls, otherwise the text and tool
 // calls rebuilt from the deltas. Reasoning comes from the terminal event.
+// A terminal message that holds the reply's content (provider tool parts,
+// cited text) but no tool calls leaves them to the deltas, as
+// provider.CollectStream reads them; they are recorded from there.
 func (s *instrumentedStream) assembledMessage() schema.Message {
 	if s.stopMsg != nil {
+		if len(s.stopMsg.ToolCalls) == 0 && len(s.toolOrder) > 0 {
+			msg := *s.stopMsg
+			for _, id := range s.toolOrder {
+				msg.ToolCalls = append(msg.ToolCalls, *s.tools[id])
+			}
+			return msg
+		}
 		return *s.stopMsg
 	}
 	msg := schema.Message{Role: schema.RoleAssistant}

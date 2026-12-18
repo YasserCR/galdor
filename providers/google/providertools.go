@@ -126,11 +126,16 @@ func candidateMessage(parts []wirePart, g *wireGrounding, u *wireURLContext) sch
 	// A function call's ID records its position among the content
 	// parts and calls, which interleaveCalls restores on the way back.
 	textAt := map[int]int{} // wire part index -> content index of its text
-	builtin := false
+	// invoked records the tools the reply shows as toolCall and
+	// toolResponse parts (server-side tool invocations); code execution
+	// parts come back either way and say nothing about the others.
+	invoked := map[schema.ProviderToolKind]bool{}
 	for i, p := range parts {
 		if bp, ok := builtinPart(p); ok {
 			msg.Content = append(msg.Content, bp)
-			builtin = true
+			if p.ToolCall != nil || p.ToolResponse != nil {
+				invoked[bp.ProviderTool.Kind] = true
+			}
 			continue
 		}
 		switch {
@@ -152,12 +157,16 @@ func candidateMessage(parts []wirePart, g *wireGrounding, u *wireURLContext) sch
 		}
 	}
 	applyGrounding(msg.Content, textAt, g)
-	if !builtin {
-		// Without server-side tool invocations the response names what
-		// the tools did only in its metadata; record it as parts, which
-		// are not sent back.
-		msg.Content = withMetadataParts(msg.Content, g, u)
+	// Without server-side tool invocations the response names what the
+	// search and URL tools did only in its metadata; record it as parts,
+	// which are not sent back.
+	if invoked[schema.ProviderToolWebSearch] {
+		g = nil
 	}
+	if invoked[schema.ProviderToolWebFetch] {
+		u = nil
+	}
+	msg.Content = withMetadataParts(msg.Content, g, u)
 	return msg
 }
 

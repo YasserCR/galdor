@@ -8,7 +8,7 @@ go 1.26.12
 replace github.com/YasserCR/galdor => ../..
 
 require (
-	github.com/YasserCR/galdor v1.11.2
+	github.com/YasserCR/galdor v1.12.0
 	github.com/aws/aws-sdk-go-v2 v1.49.1
 	github.com/aws/aws-sdk-go-v2/config v1.33.30
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11

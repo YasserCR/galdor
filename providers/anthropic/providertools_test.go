@@ -356,3 +356,74 @@ func jsonEqual(t *testing.T, a, b []byte) bool {
 	yb, _ := json.Marshal(y)
 	return string(xb) == string(yb)
 }
+
+// TestStream_LargeProviderToolResult checks that a provider tool result
+// too large for one ordinary line (a fetched PDF comes back whole, as
+// base64, in its content_block_start event) streams as it generates.
+func TestStream_LargeProviderToolResult(t *testing.T) {
+	t.Parallel()
+	data := strings.Repeat("A", 6<<20)
+	result := `{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_2","content":{"type":"web_fetch_result","url":"https://example.com/paper.pdf",` +
+		`"content":{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"` + data + `"}},"retrieved_at":"2025-08-25T10:30:02Z"}}`
+	events := []string{
+		`event: message_start` + "\n" + `data: {"type":"message_start","message":{"id":"msg_f","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`,
+		`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_2","name":"web_fetch","input":{}}}`,
+		`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"url\":\"https://example.com/paper.pdf\"}"}}`,
+		`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":0}`,
+		`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":1,"content_block":` + result + `}`,
+		`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":1}`,
+		`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}`,
+		`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"The paper says X."}}`,
+		`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":2}`,
+		`event: message_delta` + "\n" + `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`,
+		`event: message_stop` + "\n" + `data: {"type":"message_stop"}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = io.WriteString(w, strings.Join(events, "\n\n")+"\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	resp, err := provider.CollectStream(context.Background(), mustStream(t, newTestProvider(t, srv), provider.Request{
+		Model: "m", Messages: []schema.Message{schema.UserMessage("q")},
+		ProviderTools: []schema.ProviderTool{{Kind: schema.ProviderToolWebFetch}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := resp.Message.Content
+	if len(c) != 3 || c[1].ProviderTool == nil || len(c[1].ProviderTool.Raw) < 6<<20 || c[2].Text != "The paper says X." {
+		t.Fatalf("content = %d parts", len(c))
+	}
+}
+
+// TestProviderTools_PausedCodeExecutionKeepsContainer checks that a
+// paused turn whose code execution has not run yet still sends its
+// container back with the continuation.
+func TestProviderTools_PausedCodeExecutionKeepsContainer(t *testing.T) {
+	t.Parallel()
+	body := `{"id":"m","type":"message","role":"assistant","model":"x","stop_reason":"pause_turn",
+	 "container":{"id":"container_9","expires_at":"2026-12-14T00:00:00Z"},
+	 "usage":{"input_tokens":1,"output_tokens":1},
+	 "content":[
+	  {"type":"text","text":"Running it."},
+	  {"type":"server_tool_use","id":"s1","name":"bash_code_execution","input":{"command":"python3 big.py"}}
+	 ]}`
+	var reqs []map[string]json.RawMessage
+	p := newTestProvider(t, captureServer(t, body, &reqs))
+	tools := []schema.ProviderTool{{Kind: schema.ProviderToolCodeExecution}}
+	q := schema.UserMessage("q")
+	resp, err := p.Generate(context.Background(), provider.Request{Model: "m", Messages: []schema.Message{q}, ProviderTools: tools})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StopReason != schema.StopReasonPauseTurn {
+		t.Fatalf("stop = %s", resp.StopReason)
+	}
+	if _, err := p.Generate(context.Background(), provider.Request{Model: "m",
+		Messages: []schema.Message{q, resp.Message}, ProviderTools: tools}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(reqs[1]["container"]); got != `"container_9"` {
+		t.Errorf("continuation container = %s, want \"container_9\"", got)
+	}
+}

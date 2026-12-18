@@ -76,6 +76,13 @@ type PlanExecuteConfig struct {
 	// when nil, the executor runs without tools.
 	Tools *tool.Registry
 
+	// ProviderTools declares tools the provider runs itself, such as web
+	// search, on every model call of the executor sub-agent, as
+	// Config.ProviderTools does. The planner and replanner run without
+	// them. A step's result is the executor's text; the provider tool
+	// parts of its turns are not kept. Optional.
+	ProviderTools []schema.ProviderTool
+
 	// MaxIterations caps the number of plan / execute / replan
 	// cycles. The loop terminates with whatever Final is set on the
 	// state once the cap is hit. Default 8.
@@ -243,6 +250,7 @@ func NewPlanAndExecute(cfg PlanExecuteConfig) (*graph.Runnable[PlanExecuteState]
 		reactCfg := Config{
 			Provider:      cfg.executorProvider(),
 			Tools:         cfg.Tools,
+			ProviderTools: cfg.ProviderTools,
 			Model:         cfg.executorModel(),
 			MaxIterations: maxStep,
 			// The executor's turns produce the text that lands in Past

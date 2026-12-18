@@ -131,7 +131,9 @@ Expected total cost: about one US cent per run.
   arrives as the reply text, and tools and reasoning can be used in the
   same request. On other models it is sent as a single forced tool, which
   replaces any `Tools` on the request and can't be combined with
-  reasoning on Haiku 4.5, Opus 4.5 and older models.
+  reasoning on Haiku 4.5, Opus 4.5 and older models. `ProviderTools` stay
+  declared, so a history that used them is accepted, but the forced call
+  keeps them from running in that request.
 - `MaxTokens` defaults to 1024 when unset, matching Anthropic's API
   requirement that the field be present.
 - `Response.ProviderRaw` carries the original JSON body so trace

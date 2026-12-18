@@ -3,10 +3,10 @@ package schema
 // CacheControl is a per-message hint to the provider that the prompt prefix
 // up to and including this message may be cached for reuse across requests.
 //
-// Cache semantics are provider-specific. Providers that do not support
-// caching ignore the hint. The Type field follows Anthropic's vocabulary
-// ("ephemeral") because they introduced the first widely adopted spec;
-// other providers map this to their nearest equivalent.
+// Cache semantics are provider-specific. The Type field follows
+// Anthropic's vocabulary ("ephemeral"). A provider whose capabilities
+// lack PromptCaching rejects a request carrying the hint as unsupported
+// (see provider.Capabilities.ValidateRequest).
 type CacheControl struct {
 	Type string `json:"type"`
 }

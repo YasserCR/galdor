@@ -73,3 +73,47 @@ func TestInstrumentProvider_NoProviderToolsNoAttribute(t *testing.T) {
 		}
 	}
 }
+
+// TestInstrumentProvider_StreamRecordsWhatTheCallerGets checks that a
+// streamed reply whose terminal message holds provider tool parts and
+// cited text, with the function calls left to the deltas, is recorded
+// as provider.CollectStream hands it to the caller: content and calls.
+func TestInstrumentProvider_StreamRecordsWhatTheCallerGets(t *testing.T) {
+	t.Parallel()
+	exp, tp := newRecorder(t)
+	cited := schema.TextPart("Go 1.27 is out.")
+	cited.Grounding = &schema.Grounding{Citations: []schema.Citation{{URL: "https://go.dev/doc/go1.27", Title: "Go 1.27", Start: 0, End: 6}}}
+	terminal := schema.Message{Role: schema.RoleAssistant, Content: []schema.ContentPart{
+		schema.ProviderToolCallPart(schema.ProviderToolContent{ID: "s1", Kind: schema.ProviderToolWebSearch, Name: "web_search",
+			Input: json.RawMessage(`{"query":"go release"}`), Provider: "google"}),
+		schema.ProviderToolResultPart(schema.ProviderToolContent{ID: "s1", Kind: schema.ProviderToolWebSearch,
+			Sources: []schema.Source{{URL: "https://go.dev/doc/go1.27", Title: "Go 1.27"}}, Provider: "google"}),
+		cited,
+	}}
+	p := InstrumentProvider(fakeProvider{stream: &scriptedStream{events: []provider.Event{
+		{Type: provider.EventMessageStart, Model: "m-1"},
+		{Type: provider.EventContentDelta, ContentDelta: "Go 1.27 is out."},
+		{Type: provider.EventToolCallDelta, ToolCallDelta: &provider.ToolCallDelta{ID: "c1", Name: "days_between", ArgumentsDelta: `{"from":`}},
+		{Type: provider.EventToolCallDelta, ToolCallDelta: &provider.ToolCallDelta{ID: "c1", ArgumentsDelta: `"2026-08-01"}`}},
+		{Type: provider.EventMessageStop, StopReason: schema.StopReasonToolUse, Message: &terminal},
+	}}}, tp.Tracer("test"), WithCaptureContent(true))
+	r, err := p.Stream(context.Background(), provider.Request{Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := provider.CollectStream(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Message.ToolCalls) != 1 {
+		t.Fatalf("caller got %d tool calls, want 1", len(got.Message.ToolCalls))
+	}
+	a := attrMap(exp.GetSpans()[0].Attributes)
+	out, err := DecodeOutputMessages(a[AttrGenAIOutputMessages].AsString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || !reflect.DeepEqual(out[0], got.Message) {
+		t.Errorf("recorded reply = %+v\ncaller got     %+v", out, got.Message)
+	}
+}

@@ -17,7 +17,7 @@ type Config struct {
     MaxTokens     *int
     StopSequences []string
 
-    ForceToolUse  bool            // sets ToolChoiceRequired on first turn
+    ForceToolUse  bool            // ToolChoiceRequired until a tool has run
 
     InputGuards  []guardrail.InputGuard    // optional: vet input before the model
     OutputGuards []guardrail.OutputGuard   // optional: vet output before returning
@@ -56,6 +56,7 @@ type PlanExecuteConfig struct {
     Provider provider.Provider
     Model    string
     Tools    *tool.Registry
+    ProviderTools []schema.ProviderTool // optional: the executor's provider tools
 
     // Per-role overrides (planner / executor / replanner).
     PlannerProvider, ExecutorProvider, ReplannerProvider provider.Provider
@@ -143,7 +144,7 @@ Because `r` is a regular `graph.Runnable[agent.State]`, you can also call `r.Str
 
 ### 4. Force tool use
 
-`ForceToolUse: true` sets `provider.ToolChoiceRequired` on the first turn, so the model must call at least one tool before being allowed to produce text. Useful for "always answer through tools" agents. Models that reject a forced tool choice (Claude Opus and Sonnet 5.5 and later, Claude Fable and Mythos 5.1 and later) get `auto` instead, so on them the first tool call is not guaranteed; name the tool in the system prompt.
+`ForceToolUse: true` sets `provider.ToolChoiceRequired` on the first model turn after each user message, so the model must call at least one tool before being allowed to produce text; once a tool result follows that message, the choice is `auto` and the model can answer. Useful for "always answer through tools" agents. Models that reject a forced tool choice (Claude Opus and Sonnet 5.5 and later, Claude Fable and Mythos 5.1 and later) get `auto` instead, so on them the first tool call is not guaranteed; name the tool in the system prompt.
 
 ```go
 agent.Config{

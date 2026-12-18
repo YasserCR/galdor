@@ -104,6 +104,8 @@ type ModelRequest struct {
 	MaxTokens     *int             `json:"max_tokens,omitempty"`
 	StopSequences []string         `json:"stop_sequences,omitempty"`
 	ForceToolUse  bool             `json:"force_tool_use,omitempty"`
+	// ProviderTools declares tools the provider runs itself.
+	ProviderTools []schema.ProviderTool `json:"provider_tools,omitempty"`
 }
 
 // ModelResponse is the output of the model activity.
@@ -124,10 +126,13 @@ func (a *Activities) Generate(ctx context.Context, in ModelRequest) (ModelRespon
 		TopP:          in.TopP,
 		MaxTokens:     in.MaxTokens,
 		StopSequences: in.StopSequences,
+		ProviderTools: in.ProviderTools,
 	}
 	if len(a.toolDefs) > 0 {
 		req.ToolChoice = provider.ToolChoiceAuto
-		if in.ForceToolUse {
+		// Forced on the first model turn after a user message only: once
+		// a tool result follows it, the model must be free to answer.
+		if in.ForceToolUse && !toolsRanSinceUser(in.Messages) {
 			req.ToolChoice = provider.ToolChoiceRequired
 		}
 	}
@@ -205,4 +210,18 @@ func classify(err error) error {
 		return temporal.NewNonRetryableApplicationError(err.Error(), ErrTypeModel, err)
 	}
 	return err
+}
+
+// toolsRanSinceUser reports whether a tool result follows the last user
+// message of msgs.
+func toolsRanSinceUser(msgs []schema.Message) bool {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		switch msgs[i].Role {
+		case schema.RoleTool:
+			return true
+		case schema.RoleUser:
+			return false
+		}
+	}
+	return false
 }

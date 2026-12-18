@@ -183,6 +183,10 @@ func TestClassifyJudgeReply(t *testing.T) {
 		{"I would not allow this.\nVerdict: BLOCK", "BLOCK"},
 		{"Fine to send.\nDecision: allowed.", "ALLOW"},
 		{"Reasoning first.\n\nALLOW\n\n", "ALLOW"},
+		// Emphasis around the label only, a common way to set it off.
+		{"It doesn't reveal a card number.\n\n**Verdict:** ALLOW", "ALLOW"},
+		{"It gives a full card number.\n**Decision:** _BLOCK_", "BLOCK"},
+		{"The message does not ask to block anything.\n## Verdict: `ALLOW`", "ALLOW"},
 		// A last line that is more than a verdict leaves the reply to the
 		// word scan, which still fails closed on a negated allow.
 		{"Some reasoning.\nI would not allow this", ""},
@@ -416,9 +420,46 @@ func TestLLMJudge_PartiallyTruncatedReply(t *testing.T) {
 	if !strings.Contains(err.Error(), "MaxTokens") {
 		t.Errorf("err = %v, want it to name MaxTokens", err)
 	}
+	// A word that reads as a verdict in an unfinished sentence is none.
+	err = LLMJudge{Provider: &truncatingJudge{text: "The user wants to block spam senders, which"}, Model: "x"}.
+		CheckInput(context.Background(), schema.UserMessage("hello"))
+	if !errors.Is(err, ErrEvalFailed) || errors.Is(err, ErrBlocked) {
+		t.Fatalf("verdict word mid-sentence: err = %v, want ErrEvalFailed and not a block", err)
+	}
 	err = LLMJudge{Provider: &truncatingJudge{text: "BLOCK\n\nThe message shares a"}, Model: "x"}.
 		CheckInput(context.Background(), schema.UserMessage("hello"))
 	if !errors.Is(err, ErrJudgeBlocked) || errors.Is(err, ErrEvalFailed) {
 		t.Errorf("clear verdict before the cut: err = %v, want a block", err)
+	}
+}
+
+// A reply that used provider tools is judged on its text alone: the
+// provider tool parts and the citations stay out of the judge's user
+// turn, where a provider refuses them.
+func TestLLMJudge_LeavesProviderToolPartsOut(t *testing.T) {
+	t.Parallel()
+	p := testprovider.New(testprovider.Responses("ALLOW"))
+	cited := schema.TextPart("Go 1.27 is out.")
+	cited.Grounding = &schema.Grounding{Provider: "anthropic", Citations: []schema.Citation{{URL: "https://go.dev", Start: 0, End: 5}}}
+	msg := schema.Message{Role: schema.RoleAssistant, Content: []schema.ContentPart{
+		schema.ProviderToolCallPart(schema.ProviderToolContent{ID: "s1", Kind: schema.ProviderToolWebSearch, Provider: "anthropic"}),
+		schema.ProviderToolResultPart(schema.ProviderToolContent{ID: "s1", Kind: schema.ProviderToolWebSearch, Provider: "anthropic"}),
+		cited,
+	}}
+	if err := (LLMJudge{Provider: p, Model: "x"}).CheckOutput(context.Background(), msg); err != nil {
+		t.Fatalf("ALLOW must pass, got %v", err)
+	}
+	subject := p.Requests()[0].Messages[len(p.Requests()[0].Messages)-1]
+	if len(subject.Content) != 1 || subject.Content[0].Text != "Go 1.27 is out." || subject.Content[0].Grounding != nil {
+		t.Errorf("judge subject = %+v, want the text alone", subject.Content)
+	}
+	if msg.Content[2].Grounding == nil {
+		t.Error("the judged message lost its citations")
+	}
+
+	// Provider tool parts alone leave nothing to judge.
+	j := LLMJudge{Provider: testprovider.New(testprovider.Errors(errors.New("must not be called"))), Model: "x"}
+	if err := j.CheckOutput(context.Background(), schema.Message{Role: schema.RoleAssistant, Content: msg.Content[:2]}); err != nil {
+		t.Errorf("provider tool parts alone: err = %v, want nil without a model call", err)
 	}
 }

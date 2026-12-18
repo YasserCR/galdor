@@ -553,11 +553,15 @@ func noStreamError(body string) error {
 	return fmt.Errorf("anthropic: the endpoint answered without a stream: %s", body)
 }
 
+// maxSSELine caps one line of the event stream.
+const maxSSELine = 64 << 20
+
 func newSSEScanner(r io.Reader) *sseScanner {
 	sc := bufio.NewScanner(r)
-	// Anthropic events fit comfortably in 1 MiB; bump the default buffer
-	// to handle long content_block_delta lines.
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	// A provider tool result arrives whole in one event (a fetched PDF
+	// comes back as base64), so a line may be tens of MiB; the buffer
+	// grows only as far as a line needs.
+	sc.Buffer(make([]byte, 0, 64*1024), maxSSELine)
 	return &sseScanner{s: sc}
 }
 

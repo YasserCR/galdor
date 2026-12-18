@@ -280,3 +280,48 @@ func sameJSON(a, b []byte) bool {
 	yb, _ := json.Marshal(y)
 	return string(xb) == string(yb)
 }
+
+// TestBuiltinTools_MetadataKeptWithCodeExecution checks that code
+// execution parts, which come back whether or not server-side tool
+// invocations were asked for, do not hide the search the metadata
+// reports; a search the reply shows as parts is not recorded twice.
+func TestBuiltinTools_MetadataKeptWithCodeExecution(t *testing.T) {
+	t.Parallel()
+	const grounding = `"groundingMetadata":{"webSearchQueries":["latest go release"],
+	  "groundingChunks":[{"web":{"uri":"https://go.dev/doc/devel/release","title":"go.dev"}}],
+	  "groundingSupports":[{"segment":{"partIndex":PI,"startIndex":0,"endIndex":31,"text":"Go 1.27.5 is the latest release"},"groundingChunkIndices":[0]}]}`
+	code := `{"executableCode":{"language":"PYTHON","code":"print(2027-2009)"}},{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"18\n"}},`
+	search := `{"toolCall":{"toolType":"GOOGLE_SEARCH_WEB","args":{"queries":["latest go release"]},"id":"s1"}},` +
+		`{"toolResponse":{"toolType":"GOOGLE_SEARCH_WEB","response":{"search_suggestions":"x"},"id":"s1"}},`
+	text := `{"text":"Go 1.27.5 is the latest release; Go is 18 years old."}`
+	for _, tc := range []struct {
+		name, parts, pi, want string
+	}{
+		{"metadata only", code + text, "2", "call:code_execution,result:code_execution,call:web_search,result:web_search,text"},
+		{"search as parts", search + code + text, "4", "call:web_search,result:web_search,call:code_execution,result:code_execution,text"},
+	} {
+		body := []byte(`{"candidates":[{"content":{"role":"model","parts":[` + tc.parts + `]},"finishReason":"STOP",` +
+			strings.Replace(grounding, "PI", tc.pi, 1) + `}]}`)
+		var r generateResponse
+		if err := json.Unmarshal(body, &r); err != nil {
+			t.Fatal(tc.name, err)
+		}
+		var got []string
+		for _, p := range responseFromWire(&r, body).Message.Content {
+			switch p.Type {
+			case schema.ContentTypeProviderToolCall:
+				got = append(got, "call:"+string(p.ProviderTool.Kind))
+			case schema.ContentTypeProviderToolResult:
+				got = append(got, "result:"+string(p.ProviderTool.Kind))
+			default:
+				if p.Grounding == nil || len(p.Grounding.Citations) != 1 {
+					t.Errorf("%s: text citations = %+v", tc.name, p.Grounding)
+				}
+				got = append(got, string(p.Type))
+			}
+		}
+		if strings.Join(got, ",") != tc.want {
+			t.Errorf("%s: parts = %s\nwant %s", tc.name, strings.Join(got, ","), tc.want)
+		}
+	}
+}

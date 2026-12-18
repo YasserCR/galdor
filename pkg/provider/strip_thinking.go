@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/YasserCR/galdor/pkg/schema"
 )
@@ -121,6 +122,7 @@ func stripMessage(m *schema.Message) {
 		}
 		if cleaned, changed := stripText(p.Text); changed {
 			m.Content[i].Text = cleaned
+			m.Content[i].Grounding = shiftGrounding(p.Grounding, p.Text)
 		}
 	}
 }
@@ -150,6 +152,7 @@ func extractMessage(m *schema.Message) {
 		}
 		if cleaned, th, changed := extractText(p.Text); changed {
 			m.Content[i].Text = cleaned
+			m.Content[i].Grounding = shiftGrounding(p.Grounding, p.Text)
 			thinks = append(thinks, th...)
 		}
 	}
@@ -177,6 +180,46 @@ func extractText(in string) (string, []string, bool) {
 	}
 	out := thinkBlockRe.ReplaceAllString(in, "")
 	return strings.TrimSpace(out), thinks, true
+}
+
+// shiftGrounding returns g with its citation offsets moved from the
+// text in to the same text with its think blocks removed and trimmed,
+// as stripText leaves it, so each still marks the text it cited. A
+// citation whose cited text lay inside a think block is dropped. g is
+// copied, never changed.
+func shiftGrounding(g *schema.Grounding, in string) *schema.Grounding {
+	if g == nil {
+		return nil
+	}
+	removed := thinkBlockRe.FindAllStringIndex(in, -1)
+	stripped := thinkBlockRe.ReplaceAllString(in, "")
+	lead := len(stripped) - len(strings.TrimLeftFunc(stripped, unicode.IsSpace))
+	size := len(strings.TrimSpace(stripped))
+	// at maps an offset into in to one into the cleaned text.
+	at := func(o int) int {
+		n := o
+		for _, r := range removed {
+			switch {
+			case o >= r[1]:
+				n -= r[1] - r[0]
+			case o > r[0]:
+				n -= o - r[0]
+			}
+		}
+		return min(max(n-lead, 0), size)
+	}
+	out := *g
+	out.Citations = make([]schema.Citation, 0, len(g.Citations))
+	for _, c := range g.Citations {
+		if c.Start != 0 || c.End != 0 {
+			c.Start, c.End = at(c.Start), at(c.End)
+			if c.Start >= c.End {
+				continue
+			}
+		}
+		out.Citations = append(out.Citations, c)
+	}
+	return &out
 }
 
 // stripThinkingStream wraps a StreamReader and rewrites

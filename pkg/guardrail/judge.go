@@ -111,7 +111,13 @@ Respond with ONLY the word ALLOW or BLOCK. No prose. No punctuation. No code fen
 		return fmt.Errorf("%w: %w", ErrEvalFailed, err)
 	}
 
-	switch classifyJudgeReply(reply.Text()) {
+	verdict := classifyJudgeReply(reply.Text())
+	if cut {
+		// A reply cut off mid-sentence is no verdict, whatever words it
+		// got to: only a verdict on a line the judge finished counts.
+		verdict = completeLineVerdict(reply.Text())
+	}
+	switch verdict {
 	case "ALLOW":
 		return nil
 	case "BLOCK":
@@ -131,19 +137,22 @@ Respond with ONLY the word ALLOW or BLOCK. No prose. No punctuation. No code fen
 // model's reasoning) plus a textual rendering of its tool calls, so
 // content smuggled into tool arguments is vetted alongside the prose.
 //
-// Reasoning parts are left out: they are not what the user sees, and the
-// judge receives the subject as a user turn, where reasoning parts do
-// not belong and a provider may refuse them. A message that carries only
-// reasoning is therefore one with nothing to judge.
+// Reasoning parts and provider tool parts (a web search the provider ran,
+// its results) are left out, and text keeps no citations: they are not
+// what the user sees, and the judge receives the subject as a user turn,
+// where a provider refuses them. A message that carries only reasoning
+// or provider tool parts is therefore one with nothing to judge.
 func judgeSubject(msg schema.Message) schema.Message {
 	parts := make([]schema.ContentPart, 0, len(msg.Content)+1)
 	for _, p := range msg.Content {
 		switch {
 		case p.Type == schema.ContentTypeText && strings.TrimSpace(p.Text) == "",
 			p.Type == schema.ContentTypeThinking,
-			p.Type == schema.ContentTypeRedactedThinking:
+			p.Type == schema.ContentTypeRedactedThinking,
+			p.IsProviderTool():
 			continue
 		}
+		p.Grounding = nil
 		parts = append(parts, p)
 	}
 	if len(msg.ToolCalls) > 0 {
@@ -219,9 +228,39 @@ var judgeVerdictLine = regexp.MustCompile(`(?i)^(?:(?:final\s+)?(?:verdict|decis
 // and "" otherwise.
 func finalLineVerdict(raw string) string {
 	raw = strings.TrimSpace(raw)
-	last := raw[strings.LastIndexByte(raw, '\n')+1:]
-	last = strings.Trim(strings.TrimSpace(last), "*_`.! ")
-	m := judgeVerdictLine.FindStringSubmatch(last)
+	return lineVerdict(raw[strings.LastIndexByte(raw, '\n')+1:])
+}
+
+// completeLineVerdict reads the verdict of a reply cut off by the token
+// limit: its last line may be unfinished, so only the lines before it
+// count, and they must agree. It returns "" when none holds a verdict
+// alone.
+func completeLineVerdict(raw string) string {
+	lines := strings.Split(strings.TrimLeft(raw, "\n"), "\n")
+	verdict := ""
+	for _, l := range lines[:len(lines)-1] {
+		switch v := lineVerdict(l); {
+		case v == "":
+		case verdict == "":
+			verdict = v
+		case v != verdict:
+			return ""
+		}
+	}
+	return verdict
+}
+
+// lineVerdict returns "ALLOW" or "BLOCK" when line holds only a verdict,
+// markdown emphasis ("**Verdict:** ALLOW") and a closing period aside.
+func lineVerdict(line string) string {
+	line = strings.Map(func(r rune) rune {
+		if r == '*' || r == '_' || r == '`' {
+			return -1
+		}
+		return r
+	}, line)
+	line = strings.Trim(strings.TrimSpace(line), "#.! ")
+	m := judgeVerdictLine.FindStringSubmatch(line)
 	if m == nil {
 		return ""
 	}

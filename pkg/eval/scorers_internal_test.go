@@ -51,6 +51,8 @@ func TestParseJudgeScore_ScoreOnTheLastLine(t *testing.T) {
 		{"out of 100", reasoned + "\n\n**90/100**", 90, true},
 		{"percent", reasoned + "\n91%", 91, true},
 		{"emphasis and period", reasoned + "\n\n**93**.", 93, true},
+		{"emphasis on the label", reasoned + "\n\n**Score:** 92", 92, true},
+		{"heading and code", reasoned + "\n## Final score: `85`", 85, true},
 		{"zero", "The root cause disagrees with the reference.\n\n0", 0, true},
 		{"over 100 clamps", reasoned + "\n\n120", 100, true},
 		{"trailing blank lines", reasoned + "\n\n95\n\n", 95, true},

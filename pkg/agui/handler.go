@@ -144,10 +144,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				switch {
 				case node == "model" && st.Iterations > iterations:
-					// The model node may also have compacted the history,
-					// so only its last message is known to be new.
+					// Each model call appends one reply and counts one
+					// iteration; a paused turn makes several in one node.
+					// The node may also have compacted the history, so
+					// only those trailing replies are known to be new.
+					n := min(st.Iterations-iterations, len(st.Messages))
 					iterations = st.Iterations
-					s.assistant(st.Messages[len(st.Messages)-1])
+					for _, m := range st.Messages[len(st.Messages)-n:] {
+						s.assistant(m)
+					}
 				case node == "tools" && seen <= len(st.Messages):
 					for _, m := range st.Messages[seen:] {
 						if m.Role == schema.RoleTool {
@@ -391,7 +396,7 @@ type stream struct {
 	toolOpen  map[string]bool // tool calls opened while streaming
 	toolOrder []string
 	parentID  string // message id the current model call's events use
-	streamed  bool   // the current model call was streamed
+	streamed  int    // replies streamed and not yet passed to assistant
 }
 
 func (s *stream) emit(ev Event) {
@@ -413,7 +418,7 @@ func (s *stream) onStream(ev provider.Event) {
 	switch ev.Type {
 	case provider.EventMessageStart:
 		s.parentID = uuid.NewString()
-		s.streamed = true
+		s.streamed++
 	case provider.EventContentDelta:
 		if ev.ContentDelta == "" {
 			return
@@ -466,8 +471,8 @@ func (s *stream) closeOpen() {
 // assistant handles a new assistant reply: a streamed one is already
 // out, any other is sent whole.
 func (s *stream) assistant(m schema.Message) {
-	if s.streamed {
-		s.streamed = false
+	if s.streamed > 0 {
+		s.streamed--
 		s.parentID = ""
 		return
 	}

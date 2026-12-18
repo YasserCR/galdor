@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/YasserCR/galdor/pkg/provider"
@@ -445,5 +446,43 @@ func TestStripThinkingBlocks_StripsMessageStopMessage(t *testing.T) {
 	// The provider's original message must not be mutated.
 	if final.Text() != "<think>secret</think>visible answer" {
 		t.Errorf("the inner provider's Message was mutated: %q", final.Text())
+	}
+}
+
+// Citation offsets are bytes into the part's text: removing think blocks
+// from that text keeps each citation on the text it cited, in both
+// modes, and drops one that cited text inside a think block.
+func TestStripThinkingBlocks_KeepsCitationsOnTheirText(t *testing.T) {
+	t.Parallel()
+	text := "<think>r</think> Paris is the capital. <think>more</think>Lyon is not."
+	cite := func(s string) schema.Citation {
+		i := strings.Index(text, s)
+		return schema.Citation{URL: "https://" + s, Start: i, End: i + len(s)}
+	}
+	part := schema.TextPart(text)
+	part.Grounding = &schema.Grounding{Citations: []schema.Citation{cite("Paris"), cite("Lyon"), cite("more"), {URL: "https://whole"}}}
+	for _, wrap := range []func(provider.Provider) provider.Provider{provider.StripThinkingBlocks, provider.ExtractThinkingBlocks} {
+		p := wrap(&stubProv{resp: &provider.Response{
+			Message: schema.Message{Role: schema.RoleAssistant, Content: []schema.ContentPart{part}},
+		}})
+		resp, err := p.Generate(context.Background(), provider.Request{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := resp.Message.Content[0]
+		var marked []string
+		for _, c := range got.Grounding.Citations {
+			if c.End == 0 {
+				marked = append(marked, c.URL)
+				continue
+			}
+			marked = append(marked, got.Text[c.Start:c.End])
+		}
+		if strings.Join(marked, ",") != "Paris,Lyon,https://whole" {
+			t.Errorf("text %q: citations mark %v", got.Text, marked)
+		}
+	}
+	if part.Grounding.Citations[0].Start != strings.Index(text, "Paris") {
+		t.Error("the wrapped provider's grounding was changed")
 	}
 }

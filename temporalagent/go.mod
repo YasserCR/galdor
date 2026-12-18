@@ -2,7 +2,7 @@ module github.com/YasserCR/galdor/temporalagent
 
 go 1.26.12
 
-require github.com/YasserCR/galdor v1.11.2
+require github.com/YasserCR/galdor v1.12.0
 
 require (
 	github.com/davecgh/go-spew v1.1.1 // indirect

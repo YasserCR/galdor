@@ -110,10 +110,16 @@ func (d *contentDecoder) part(b wireContentBlock) (schema.ContentPart, bool) {
 		if len(input) == 0 {
 			input = json.RawMessage(`{}`)
 		}
-		return schema.ProviderToolCallPart(schema.ProviderToolContent{
+		c := schema.ProviderToolContent{
 			ID: b.ID, Kind: kindOf(b.Name, d.declared), Name: b.Name, Input: input,
 			Provider: providerName, Raw: b.raw,
-		}), true
+		}
+		if c.Kind == schema.ProviderToolCodeExecution {
+			// The call may not have run yet (a paused turn, or one that
+			// also calls a function): its container must still go back.
+			c.Container = d.container
+		}
+		return schema.ProviderToolCallPart(c), true
 	case isServerToolResult(b.Type):
 		name := d.calls[b.ToolUseID]
 		if name == "" {

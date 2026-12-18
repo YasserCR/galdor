@@ -71,9 +71,9 @@ func (p *Provider) Name() string { return providerName }
 
 // Capabilities implements provider.Provider.
 //
-// PromptCaching is false: DeepSeek caches prompt prefixes on its own and
-// ignores schema.CacheControl; cache hits are reported in
-// Usage.CacheReadTokens. StructuredOutput covers JSON object output; a
+// PromptCaching is false: DeepSeek caches prompt prefixes on its own, so
+// a request carrying schema.CacheControl is rejected as unsupported; cache
+// hits are reported in Usage.CacheReadTokens. StructuredOutput covers JSON object output; a
 // JSON schema is sent as an instruction (see buildRequest). VisionInput
 // and ProviderTools depend on the model: deepseek-flash takes images and
 // runs web tools.
