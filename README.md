@@ -8,6 +8,7 @@ Native OpenTelemetry. Embedded dashboard. One binary. No external SaaS. Apache 2
 [![Go Reference](https://pkg.go.dev/badge/github.com/YasserCR/galdor.svg)](https://pkg.go.dev/github.com/YasserCR/galdor)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8.svg)](https://go.dev)
+[![Coverage](https://codecov.io/gh/YasserCR/galdor/graph/badge.svg)](https://codecov.io/gh/YasserCR/galdor)
 [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/YasserCR)
 
 ---
