@@ -191,6 +191,7 @@ func TestSupervisor_RejectsBadConfig(t *testing.T) {
 		"unsafe worker name":    {Provider: &scriptedProvider{}, Model: "x", Workers: []Worker{{Name: "bad name", Run: func(_ context.Context, _ string) (string, error) { return "", nil }}}},
 		"duplicate worker name": {Provider: &scriptedProvider{}, Model: "x", Workers: []Worker{{Name: "a", Run: func(_ context.Context, _ string) (string, error) { return "", nil }}, {Name: "a", Run: func(_ context.Context, _ string) (string, error) { return "", nil }}}},
 		"nil Run":               {Provider: &scriptedProvider{}, Model: "x", Workers: []Worker{{Name: "a"}}},
+		"empty worker name":     {Provider: &scriptedProvider{}, Model: "x", Workers: []Worker{{Run: func(_ context.Context, _ string) (string, error) { return "", nil }}}},
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {

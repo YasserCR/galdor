@@ -12,6 +12,8 @@ func TestEncodeHeaderValue(t *testing.T) {
 		{" padded ", "=?base64?IHBhZGRlZCA=?="},
 		{"line1\nline2", "=?base64?bGluZTEKbGluZTI=?="},
 		{"=?base64?literal?=", "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?="},
+		{"", ""},
+		{"tab\tinside", "tab\tinside"},
 	}
 	for _, c := range cases {
 		if got := encodeHeaderValue(c.in); got != c.want {
@@ -25,6 +27,9 @@ func TestEncodeHeaderValue(t *testing.T) {
 	if _, err := decodeHeaderValue("=?base64?not base64!?="); err == nil {
 		t.Error("a malformed Base64 value should not decode")
 	}
+	if _, err := decodeHeaderValue("caf\xc3\xa9"); err == nil {
+		t.Error("a raw non-ASCII value should not decode")
+	}
 }
 
 func TestParamHeaders(t *testing.T) {
@@ -33,6 +38,9 @@ func TestParamHeaders(t *testing.T) {
 		"opts":{"type":"object","properties":{"dry":{"type":"boolean","x-mcp-header":"Dry-Run"}}},
 		"x-mcp-header":{"type":"string"},
 		"query":{"type":"string"}}}`
+	if got, err := paramHeaders(nil); got != nil || err != nil {
+		t.Errorf("paramHeaders(no schema) = %v, %v; want none", got, err)
+	}
 	got, err := paramHeaders(json.RawMessage(valid))
 	if err != nil {
 		t.Fatalf("valid schema rejected: %v", err)
@@ -49,6 +57,7 @@ func TestParamHeaders(t *testing.T) {
 		"empty name":     `{"type":"object","properties":{"a":{"type":"string","x-mcp-header":""}}}`,
 		"bad token":      `{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"Bad Name"}}}`,
 		"at the root":    `{"type":"object","x-mcp-header":"Root"}`,
+		"not JSON":       `{"type":`,
 	}
 	for name, schema := range invalid {
 		if _, err := paramHeaders(json.RawMessage(schema)); err == nil {
@@ -72,6 +81,11 @@ func TestParamHeaderValue(t *testing.T) {
 		{paramHeader{path: []string{"nil"}, typ: "string"}, "", false},
 		{paramHeader{path: []string{"missing"}, typ: "string"}, "", false},
 		{paramHeader{path: []string{"o", "k"}, typ: "string"}, "v", true},
+		{paramHeader{path: []string{"region", "k"}, typ: "string"}, "", false},
+		{paramHeader{path: []string{"n"}, typ: "string"}, "", false},
+		{paramHeader{path: []string{"region"}, typ: "boolean"}, "", false},
+		{paramHeader{path: []string{"flag"}, typ: "integer"}, "", false},
+		{paramHeader{path: []string{"n"}, typ: "number"}, "", false},
 	}
 	for _, c := range cases {
 		got, ok := c.h.value(args)

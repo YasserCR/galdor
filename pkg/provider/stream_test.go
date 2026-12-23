@@ -188,3 +188,47 @@ func TestCollectStream_IgnoresMalformedToolDelta(t *testing.T) {
 		t.Errorf("expected no tool calls, got %d", len(resp.Message.ToolCalls))
 	}
 }
+
+func TestCollectStream_ResponseMetadata(t *testing.T) {
+	t.Parallel()
+	startUsage := schema.Usage{InputTokens: 7}
+	r := &fakeStream{events: []Event{
+		{Type: EventMessageStart, Model: "m-start", ResponseID: "resp-start", Usage: startUsage},
+		{Type: EventToolCallDelta, ToolCallDelta: &ToolCallDelta{ID: "c1", Name: "lookup", Signature: "sig-1"}},
+		{Type: EventToolCallDelta, ToolCallDelta: &ToolCallDelta{ID: "c1", ArgumentsDelta: `{"q":1}`}},
+		{Type: EventMessageStop, StopReason: schema.StopReasonToolUse, Model: "m-final", ResponseID: "resp-final"},
+	}}
+	resp, err := CollectStream(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.ID != "resp-final" || resp.Model != "m-final" {
+		t.Errorf("ID/Model = %q/%q, want the terminal event's values", resp.ID, resp.Model)
+	}
+	// A terminal event with zero Usage keeps the start event's usage.
+	if resp.Usage != startUsage {
+		t.Errorf("Usage = %+v, want %+v", resp.Usage, startUsage)
+	}
+	if len(resp.Message.ToolCalls) != 1 {
+		t.Fatalf("tool calls = %+v", resp.Message.ToolCalls)
+	}
+	// The signature on the first delta survives a later delta without one.
+	if tc := resp.Message.ToolCalls[0]; tc.Signature != "sig-1" || string(tc.Arguments) != `{"q":1}` {
+		t.Errorf("tool call = %+v", tc)
+	}
+}
+
+func TestCollectStream_StartOnlyMetadata(t *testing.T) {
+	t.Parallel()
+	r := &fakeStream{events: []Event{
+		{Type: EventMessageStart, ResponseID: "only-start"},
+		{Type: EventMessageStop, StopReason: schema.StopReasonEndTurn},
+	}}
+	resp, err := CollectStream(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.ID != "only-start" {
+		t.Errorf("ID = %q, want the start event's ResponseID", resp.ID)
+	}
+}

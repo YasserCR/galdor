@@ -3,6 +3,7 @@ package provider_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/YasserCR/galdor/pkg/provider"
@@ -124,5 +125,70 @@ func TestGenerateStructured_BadJSONErrors(t *testing.T) {
 	_, err := provider.GenerateStructured[Recipe](context.Background(), p, provider.Request{Model: "m"})
 	if err == nil {
 		t.Fatal("non-JSON reply should error")
+	}
+}
+
+func TestJSONSchemaFor_UnsupportedTypeErrors(t *testing.T) {
+	t.Parallel()
+	if _, err := provider.JSONSchemaFor[chan int](); err == nil {
+		t.Fatal("a channel type has no JSON schema; want an error")
+	}
+	p := &captureProvider{reply: `{}`}
+	_, err := provider.GenerateStructured[func()](context.Background(), p, provider.Request{Model: "m"})
+	if err == nil {
+		t.Fatal("GenerateStructured must fail when T has no schema")
+	}
+	if p.last.Model != "" {
+		t.Error("the provider must not be called when the schema cannot be derived")
+	}
+}
+
+func TestGenerateStructured_SchemaName(t *testing.T) {
+	t.Parallel()
+	reply := `{"title":"T","minutes":1,"ingredients":[]}`
+
+	p := &captureProvider{reply: reply}
+	got, err := provider.GenerateStructured[*Recipe](context.Background(), p, provider.Request{Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Title != "T" {
+		t.Errorf("decoded = %+v", got)
+	}
+	if name := p.last.ResponseFormat.Name; name != "Recipe" {
+		t.Errorf("pointer type schema name = %q, want Recipe", name)
+	}
+
+	p = &captureProvider{reply: `{"ok":true}`}
+	anon, err := provider.GenerateStructured[struct {
+		OK bool `json:"ok"`
+	}](context.Background(), p, provider.Request{Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !anon.OK {
+		t.Errorf("decoded = %+v", anon)
+	}
+	if name := p.last.ResponseFormat.Name; name != "response" {
+		t.Errorf("unnamed type schema name = %q, want response", name)
+	}
+}
+
+// errGenProv fails Generate with err.
+type errGenProv struct {
+	captureProvider
+	err error
+}
+
+func (p *errGenProv) Generate(context.Context, provider.Request) (*provider.Response, error) {
+	return nil, p.err
+}
+
+func TestGenerateStructured_ProviderErrorReturned(t *testing.T) {
+	t.Parallel()
+	_, err := provider.GenerateStructured[Recipe](context.Background(),
+		&errGenProv{err: provider.ErrRateLimited}, provider.Request{Model: "m"})
+	if !errors.Is(err, provider.ErrRateLimited) {
+		t.Fatalf("err = %v, want ErrRateLimited", err)
 	}
 }
