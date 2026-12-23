@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -46,7 +47,9 @@ func TestOpenExisting_MissingFileIsNotCreated(t *testing.T) {
 		_ = s.Close()
 		t.Fatal("expected error for a missing database")
 	}
-	if !strings.Contains(err.Error(), "does not exist") || !strings.Contains(err.Error(), path) {
+	// The message quotes the path with %q, which escapes backslashes in
+	// Windows paths.
+	if !strings.Contains(err.Error(), "does not exist") || !strings.Contains(err.Error(), strconv.Quote(path)) {
 		t.Errorf("error = %v, want a 'does not exist' message naming the path", err)
 	}
 	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
