@@ -8,6 +8,7 @@ Native OpenTelemetry. Embedded dashboard. One binary. No external SaaS. Apache 2
 [![Go Reference](https://pkg.go.dev/badge/github.com/YasserCR/galdor.svg)](https://pkg.go.dev/github.com/YasserCR/galdor)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8.svg)](https://go.dev)
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/YasserCR)
 
 ---
 
@@ -531,6 +532,16 @@ PRs welcome. We don't require a CLA. See [`CONTRIBUTING.md`](CONTRIBUTING.md) fo
 ## Governance
 
 galdor is currently maintained by a single BDFL with an explicit plan to transition to a multi-maintainer model once three contributors with sustained activity exist. See [`GOVERNANCE.md`](GOVERNANCE.md).
+
+---
+
+## Sponsor
+
+galdor is maintained on my own time and stays Apache 2.0, with no paid tiers, no license keys, and no telemetry you have to opt out of. Sponsorship pays for the unglamorous parts: protocol conformance for the MCP and A2A servers, provider parity between the Go and TypeScript implementations, documentation, and keeping the public API stable under SemVer.
+
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/YasserCR)
+
+If you would rather not give money, starring the repo, filing well-reproduced issues, and improving the docs are just as useful.
 
 ---
 
