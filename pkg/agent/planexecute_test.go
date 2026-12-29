@@ -120,6 +120,38 @@ func TestPlanAndExecute_TerminatesWhenPlanGoesEmpty(t *testing.T) {
 	}
 }
 
+func TestPlanAndExecute_EmptyInitialPlanEndsWithoutError(t *testing.T) {
+	t.Parallel()
+	// parsePlan documents an empty array as a valid plan: the run ends
+	// before any step, with no error and no final answer.
+	p := &scriptedProvider{Plan: []schema.Message{
+		schema.AssistantMessage(`[]`),
+	}}
+
+	r, err := NewPlanAndExecute(PlanExecuteConfig{Provider: p, Model: "scripted-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	final, err := r.Invoke(context.Background(), PlanExecuteState{Input: "x"})
+	if err != nil {
+		t.Fatalf("Invoke: %v, want no error for an empty plan", err)
+	}
+	if final.Final != "" || len(final.Past) != 0 || len(final.Plan) != 0 || final.Iter != 0 {
+		t.Errorf("state = %+v, want no steps, no final answer, no replan", final)
+	}
+	if n := p.calls.Load(); n != 1 {
+		t.Errorf("provider calls = %d, want 1 (the planner only)", n)
+	}
+
+	out, err := RunPlanAndExecute(context.Background(), PlanExecuteConfig{
+		Provider: &scriptedProvider{Plan: []schema.Message{schema.AssistantMessage("```json\n[]\n```")}},
+		Model:    "scripted-1",
+	}, "x")
+	if err != nil || out != "" {
+		t.Errorf("RunPlanAndExecute = %q, %v, want \"\", nil", out, err)
+	}
+}
+
 func TestPlanAndExecute_MaxIterationsCap(t *testing.T) {
 	t.Parallel()
 	// Replanner perpetually returns a non-empty plan and no final.

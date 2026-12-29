@@ -835,7 +835,10 @@ func (s *Server) handleListTasks(req rpcMessage) rpcMessage {
 		if p.Status != "" && t.Status.State != p.Status {
 			continue
 		}
-		if p.StatusTimestampAfter != nil && !t.Status.Timestamp.After(*p.StatusTimestampAfter) {
+		// Compare the timestamp the client was shown, not the server's
+		// finer clock reading: a client passing back a task's published
+		// timestamp must not get that task again.
+		if p.StatusTimestampAfter != nil && !wireTimestamp(t.Status.Timestamp).After(*p.StatusTimestampAfter) {
 			continue
 		}
 		matched = append(matched, t)

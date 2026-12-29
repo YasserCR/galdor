@@ -1,6 +1,7 @@
 package skill_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -83,6 +84,18 @@ func TestSet_NilAndEmpty(t *testing.T) {
 	}
 	if nilSet.Catalog() != "" {
 		t.Error("nil Set: Catalog should be empty")
+	}
+	if w := nilSet.Warnings(); w != nil {
+		t.Errorf("nil Set: Warnings = %v, want nil", w)
+	}
+	if nilSet.Len() != 0 || nilSet.Prompt() != "" || nilSet.Tools() != nil {
+		t.Error("nil Set must add nothing")
+	}
+	if _, err := nilSet.Activate("a"); !errors.Is(err, skill.ErrNotFound) {
+		t.Errorf("nil Set: Activate err = %v, want ErrNotFound", err)
+	}
+	if _, err := nilSet.ReadFile("a", "x.md"); !errors.Is(err, skill.ErrNotFound) {
+		t.Errorf("nil Set: ReadFile err = %v, want ErrNotFound", err)
 	}
 
 	empty, err := skill.NewSet()

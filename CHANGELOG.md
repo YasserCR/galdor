@@ -12,6 +12,56 @@ metadata).
 
 ## [Unreleased]
 
+## [1.12.1] - 2026-12-28
+
+### Fixed
+- **`pkg/agent`: an empty plan ends Plan-and-Execute.** A planner that
+  returned `[]`, documented as a valid plan, failed the run with
+  "execute node reached with empty Plan". The run now ends after the
+  planner, with no error, no step run and an empty `Final`.
+- **`pkg/skill`: frontmatter errors name the right line.** An error in
+  the value written on a key's own line (a tag, an unclosed flow
+  collection, a bad block header, a quoted value that never closes)
+  named the line after it. Errors in a quoted value name the line it
+  opens on.
+- **`pkg/skill`: quoted frontmatter values fold as YAML 1.2 does.** A
+  backslash at the end of a line inside double quotes escapes the line
+  break, so the lines join with nothing between them ("abc\" then "def"
+  gives "abcdef", not "abc def"). White space before a folded line break
+  is dropped, and an escaped space or tab at the end of a line is kept.
+- **`pkg/skill`: `(*Set).Warnings` on a nil `Set` returns nil** instead
+  of panicking, as the other `Set` methods do.
+- **`pkg/memory/chunk`: `Recursive` chunks stay within `Size`.** With
+  `Overlap` set, the text carried over from the previous chunk was added
+  in full, so a chunk could run past `Size`. The carried text is now
+  shortened to fit, and text with no separator to split on is cut every
+  `Size-Overlap` runes so its chunks still overlap.
+- **`pkg/a2a`: `ListTasks` compares `statusTimestampAfter` with the
+  timestamp it publishes.** The server compared its own clock reading,
+  which has more digits than the millisecond timestamp clients receive,
+  so passing a task's published timestamp back returned that task again.
+- **`pkg/graph`: `Stream` with `Timeout` always ends with the timeout
+  error.** The final `EventError` carrying `context.DeadlineExceeded`
+  was sometimes dropped, because events were sent under the context the
+  timeout had just cancelled. Events now stop only when the caller's
+  context is done, and one that fits in the buffer is still delivered.
+- **`pkg/graph`: `AfterRun` sees why a stream stopped.** When the
+  consumer cancelled and the stream stopped at an event it could not
+  deliver, `AfterRun` got a nil error, as for a finished run; it now
+  gets the context's error. A panic outside node bodies, such as in a
+  `Checkpointer`, now reaches `AfterRun` as the `*PanicError` the stream
+  reports.
+- **`providers/openai` and `providers/deepseek`: an image sent with no
+  text no longer carries an empty text part.** A blank text part beside
+  an image went out as `{"type":"text"}` (`{"type":"input_text"}` on the
+  Responses API) with no text, which the API rejects; since the message
+  stays in the history, every later request of the thread failed too.
+  Blank text parts are now left out, as `providers/anthropic` does, and
+  text with content is sent verbatim. On Chat Completions, an assistant
+  turn holding only reasoning and blank text is sent as a tool-call-only
+  turn when it has tool calls, and with `"content":""` when it has none,
+  never as an empty list.
+
 ## [1.12.0] - 2026-12-17
 
 ### Added
@@ -1880,7 +1930,8 @@ First tagged release. Delivers Phases 0–10 of the roadmap, including:
 
 See [ROADMAP.md](ROADMAP.md) for the full surface delivered.
 
-[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/YasserCR/galdor/compare/v1.12.1...HEAD
+[1.12.1]: https://github.com/YasserCR/galdor/compare/v1.12.0...v1.12.1
 [1.12.0]: https://github.com/YasserCR/galdor/compare/v1.11.2...v1.12.0
 [1.11.2]: https://github.com/YasserCR/galdor/compare/v1.11.1...v1.11.2
 [1.11.1]: https://github.com/YasserCR/galdor/compare/v1.11.0...v1.11.1

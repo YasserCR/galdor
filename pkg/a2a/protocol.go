@@ -322,6 +322,10 @@ type TaskStatus struct {
 // timestampLayout is UTC with millisecond precision.
 const timestampLayout = "2006-01-02T15:04:05.000Z"
 
+// wireTimestamp returns t as the wire carries it: UTC, cut to whole
+// milliseconds (timestampLayout).
+func wireTimestamp(t time.Time) time.Time { return t.UTC().Truncate(time.Millisecond) }
+
 // MarshalJSON writes the timestamp in UTC with millisecond precision.
 func (s TaskStatus) MarshalJSON() ([]byte, error) {
 	type plain struct {
@@ -331,7 +335,7 @@ func (s TaskStatus) MarshalJSON() ([]byte, error) {
 	}
 	p := plain{State: s.State, Message: s.Message}
 	if !s.Timestamp.IsZero() {
-		p.Timestamp = s.Timestamp.UTC().Format(timestampLayout)
+		p.Timestamp = wireTimestamp(s.Timestamp).Format(timestampLayout)
 	}
 	return json.Marshal(p)
 }

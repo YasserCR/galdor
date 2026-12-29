@@ -520,27 +520,48 @@ func (r *Runnable[S]) runStream(ctx context.Context, initial S, out chan<- Event
 	defer close(out)
 
 	state := initial
+	var runErr error
 
+	// emit gives up only when the caller's ctx is done, never on the run
+	// Timeout derived below: the consumer is still reading when the
+	// deadline fires and must get the terminal EventError. An event that
+	// fits in the buffer is delivered even after the caller cancels.
+	caller := ctx
 	emit := func(ev Event[S]) bool {
 		select {
 		case out <- ev:
 			return true
-		case <-ctx.Done():
+		default:
+		}
+		select {
+		case out <- ev:
+			return true
+		case <-caller.Done():
 			return false
 		}
 	}
-
-	// Backstop: a panic in a router / edge resolver (user code called
-	// outside safeCallNode) would otherwise crash the whole process from
-	// this goroutine, with no caller able to recover. Convert it into a
-	// terminal EventError. Node-body panics are already handled below via
-	// safeCallNode, which yields a richer *PanicError.
-	defer func() {
-		if rec := recover(); rec != nil {
-			emit(Event[S]{Type: EventError, State: state,
-				Err: &PanicError{Value: rec, Stack: captureStack()}})
+	// stopped records why the stream ended when an event could not be
+	// delivered, so AfterRun does not see a cancelled run as a success.
+	stopped := func() {
+		if runErr == nil {
+			runErr = caller.Err()
 		}
-	}()
+	}
+
+	// Backstop: a panic in user code called outside safeCallNode and the
+	// hook wrappers (a Checkpointer, say) would otherwise crash the whole
+	// process from this goroutine, with no caller able to recover. Convert
+	// it into a terminal EventError. Node-body panics are already handled
+	// below via safeCallNode, which yields a richer *PanicError. Once
+	// BeforeRun has run, a second backstop below catches the panic first
+	// so AfterRun sees the error.
+	backstop := func() {
+		if rec := recover(); rec != nil {
+			runErr = &PanicError{Value: rec, Stack: captureStack()}
+			emit(Event[S]{Type: EventError, State: state, Err: runErr})
+		}
+	}
+	defer backstop()
 
 	if err := validateRunOptions(opts); err != nil {
 		emit(Event[S]{Type: EventError, Err: err})
@@ -558,8 +579,8 @@ func (r *Runnable[S]) runStream(ctx context.Context, initial S, out chan<- Event
 	// BeforeRun installs spans/loggers on the context; AfterRun observes
 	// the terminal state and error.
 	ctx = opts.Hooks.runBefore(ctx, opts.Logger, opts.RunID, initial)
-	var runErr error
 	defer func() { opts.Hooks.runAfter(ctx, opts.Logger, opts.RunID, state, runErr) }()
+	defer backstop()
 
 	maxSteps := r.maxStepsOrDefault()
 	if opts.MaxSteps > 0 {
@@ -567,6 +588,7 @@ func (r *Runnable[S]) runStream(ctx context.Context, initial S, out chan<- Event
 	}
 
 	if !emit(Event[S]{Type: EventRunStart, Node: r.entry, State: state, Step: 0}) {
+		stopped()
 		return
 	}
 
@@ -631,6 +653,7 @@ func (r *Runnable[S]) runStream(ctx context.Context, initial S, out chan<- Event
 		}
 
 		if !emit(Event[S]{Type: EventNodeStart, Node: next, State: state, Step: step}) {
+			stopped()
 			return
 		}
 
@@ -657,6 +680,7 @@ func (r *Runnable[S]) runStream(ctx context.Context, initial S, out chan<- Event
 		state = newState
 
 		if !emit(Event[S]{Type: EventNodeEnd, Node: next, State: state, Step: step}) {
+			stopped()
 			return
 		}
 
@@ -667,6 +691,7 @@ func (r *Runnable[S]) runStream(ctx context.Context, initial S, out chan<- Event
 			return
 		}
 		if !emit(Event[S]{Type: EventEdgeTraversed, Node: nxt, State: state, Step: step}) {
+			stopped()
 			return
 		}
 		next = nxt

@@ -197,6 +197,14 @@ func userContent(parts []schema.ContentPart) (json.RawMessage, error) {
 	for _, p := range parts {
 		switch p.Type {
 		case schema.ContentTypeText:
+			// Skip a blank part rather than emit a text part with no
+			// text: omitempty drops the field and the API rejects the
+			// whole turn, and since the turn stays in the history, every
+			// later request of the thread too. This happens with an image
+			// sent with no caption. Text with content is sent verbatim.
+			if strings.TrimSpace(p.Text) == "" {
+				continue
+			}
 			out = append(out, wireContentPart{Type: "text", Text: p.Text})
 		case schema.ContentTypeImage:
 			if p.Image == nil {

@@ -94,8 +94,15 @@ type parser struct {
 	i     int
 }
 
+// errf reports a problem on the line the parser is looking at.
 func (p *parser) errf(format string, args ...any) error {
-	return fmt.Errorf("invalid YAML in frontmatter (line %d): %s", p.i+2, fmt.Sprintf(format, args...))
+	return p.errAt(p.i, format, args...)
+}
+
+// errAt reports a problem on lines[i]. lines[0] is the document's
+// second line, the first one after the opening "---".
+func (p *parser) errAt(i int, format string, args ...any) error {
+	return fmt.Errorf("invalid YAML in frontmatter (line %d): %s", i+2, fmt.Sprintf(format, args...))
 }
 
 // skipBlank advances past empty and comment-only lines.
@@ -109,29 +116,32 @@ func (p *parser) skipBlank() {
 	}
 }
 
-// value parses the value that follows "key:" on the current key line
-// (rest) and any continuation lines indented deeper than parent.
+// value parses the value that follows "key:" or "-" on the line just
+// consumed (rest) and any continuation lines indented deeper than parent.
 func (p *parser) value(rest string, parent int) (value, error) {
-	rest = strings.TrimSpace(rest)
+	at := p.i - 1 // the line rest came from
+	// Keep trailing white space: in a quoted value, "\ " or "\<tab>" at
+	// the end of the line is an escape, not an escaped line break.
+	rest = strings.TrimLeft(rest, " \t")
 	switch {
-	case rest == "" || strings.HasPrefix(rest, "#"):
+	case strings.TrimSpace(rest) == "" || strings.HasPrefix(rest, "#"):
 		return p.nested(parent)
 	case rest[0] == '|' || rest[0] == '>':
-		s, err := p.block(rest, parent)
+		s, err := p.block(rest, parent, at)
 		return value{scalar: s}, err
 	case rest[0] == '"' || rest[0] == '\'':
-		s, err := p.quoted(rest, parent)
+		s, err := p.quoted(rest, parent, at)
 		return value{scalar: s}, err
 	case rest[0] == '[':
 		seq, err := flowSeq(rest)
 		if err != nil {
-			return value{}, p.errf("%v", err)
+			return value{}, p.errAt(at, "%v", err)
 		}
 		return value{kind: kindSeq, seq: seq}, nil
 	case rest[0] == '{':
-		return p.flowMap(rest)
+		return p.flowMap(rest, at)
 	case rest[0] == '&' || rest[0] == '*' || rest[0] == '!':
-		return value{}, p.errf("anchors, aliases and tags are not supported")
+		return value{}, p.errAt(at, "anchors, aliases and tags are not supported")
 	}
 	return value{scalar: p.plain(rest, parent)}, nil
 }
@@ -152,13 +162,14 @@ func (p *parser) nested(parent int) (value, error) {
 			if t != "-" && !strings.HasPrefix(t, "- ") {
 				return value{}, p.errf("expected a sequence item")
 			}
+			item := p.i
 			p.i++
 			v, err := p.value(strings.TrimPrefix(t, "-"), ind)
 			if err != nil {
 				return value{}, err
 			}
 			if v.kind != kindScalar {
-				return value{}, p.errf("nested collections are not supported")
+				return value{}, p.errAt(item, "nested collections are not supported")
 			}
 			seq = append(seq, v.scalar)
 		}
@@ -176,13 +187,14 @@ func (p *parser) nested(parent int) (value, error) {
 		if _, dup := v.m[key]; dup {
 			return value{}, p.errf("duplicate key %q", key)
 		}
+		entry := p.i
 		p.i++
 		sub, err := p.value(rest, ind)
 		if err != nil {
 			return value{}, err
 		}
 		if sub.kind != kindScalar {
-			return value{}, p.errf("nested collections are not supported")
+			return value{}, p.errAt(entry, "nested collections are not supported")
 		}
 		v.m[key] = sub.scalar
 		v.keys = append(v.keys, key)
@@ -209,8 +221,9 @@ func (p *parser) plain(first string, parent int) string {
 	return strings.Join(parts, " ")
 }
 
-// block reads a literal (|) or folded (>) block scalar.
-func (p *parser) block(header string, parent int) (string, error) {
+// block reads a literal (|) or folded (>) block scalar whose header is
+// on lines[at].
+func (p *parser) block(header string, parent, at int) (string, error) {
 	h := stripComment(header)
 	folded := h[0] == '>'
 	chomp := byte(0)
@@ -222,7 +235,7 @@ func (p *parser) block(header string, parent int) (string, error) {
 		case c >= '1' && c <= '9':
 			explicit = int(c - '0')
 		default:
-			return "", p.errf("invalid block scalar header %q", h)
+			return "", p.errAt(at, "invalid block scalar header %q", h)
 		}
 	}
 	var raw []string
@@ -289,34 +302,44 @@ func (p *parser) block(header string, parent int) (string, error) {
 	return s, nil
 }
 
-// quoted reads a single- or double-quoted scalar, which may continue
-// over several lines.
-func (p *parser) quoted(first string, parent int) (string, error) {
+// quoted reads a single- or double-quoted scalar that opens on
+// lines[at] and may continue over several lines. Errors in the value
+// itself are reported on the line it opens on.
+func (p *parser) quoted(first string, parent, at int) (string, error) {
 	q := first[0]
 	text := first[1:]
 	for {
 		if end, ok := closingQuote(text, q); ok {
 			if tail := strings.TrimSpace(text[end+1:]); tail != "" && !strings.HasPrefix(tail, "#") {
-				return "", p.errf("unexpected text after quoted value")
+				// The closing quote is on the last line consumed.
+				return "", p.errAt(p.i-1, "unexpected text after quoted value")
 			}
-			return unquote(text[:end], q, p)
+			s, err := unquote(text[:end], q)
+			if err != nil {
+				return "", p.errAt(at, "%v", err)
+			}
+			return s, nil
 		}
 		if p.i >= len(p.lines) {
-			return "", p.errf("unterminated quoted value")
+			return "", p.errAt(at, "unterminated quoted value")
 		}
 		l := p.lines[p.i]
 		if strings.TrimSpace(l) != "" && indentOf(l) <= parent {
-			return "", p.errf("unterminated quoted value")
+			return "", p.errAt(at, "unterminated quoted value")
 		}
 		p.i++
-		text += "\n" + strings.TrimSpace(l)
+		// Leading white space of a continuation line is not content.
+		// Trailing white space is left for unquote, which decides by
+		// whether the line break after it is escaped.
+		text += "\n" + strings.TrimLeft(l, " \t")
 	}
 }
 
-func (p *parser) flowMap(rest string) (value, error) {
+// flowMap reads a {k: v, ...} mapping written on lines[at].
+func (p *parser) flowMap(rest string, at int) (value, error) {
 	body := stripComment(rest)
 	if !strings.HasSuffix(body, "}") {
-		return value{}, p.errf("flow mappings must close on the same line")
+		return value{}, p.errAt(at, "flow mappings must close on the same line")
 	}
 	v := value{kind: kindMap, m: map[string]string{}}
 	inner := strings.TrimSpace(body[1 : len(body)-1])
@@ -326,14 +349,14 @@ func (p *parser) flowMap(rest string) (value, error) {
 	for _, item := range strings.Split(inner, ",") {
 		k, val, ok := splitKey(strings.TrimSpace(item))
 		if !ok {
-			return value{}, p.errf("expected \"key: value\" in flow mapping")
+			return value{}, p.errAt(at, "expected \"key: value\" in flow mapping")
 		}
 		s, err := flowScalar(strings.TrimSpace(val))
 		if err != nil {
-			return value{}, p.errf("%v", err)
+			return value{}, p.errAt(at, "%v", err)
 		}
 		if _, dup := v.m[k]; dup {
-			return value{}, p.errf("duplicate key %q", k)
+			return value{}, p.errAt(at, "duplicate key %q", k)
 		}
 		v.m[k] = s
 		v.keys = append(v.keys, k)
@@ -370,7 +393,7 @@ func flowScalar(s string) (string, error) {
 		if !ok || end != len(s)-2 {
 			return "", fmt.Errorf("malformed quoted value %s", s)
 		}
-		return unquote(s[1:end+1], s[0], nil)
+		return unquote(s[1:end+1], s[0])
 	}
 	if strings.ContainsAny(s[:1], "[{&*!") {
 		return "", fmt.Errorf("unsupported flow value %s", s)
@@ -386,7 +409,7 @@ func splitKey(line string) (key, rest string, ok bool) {
 		if !found {
 			return "", "", false
 		}
-		k, err := unquote(line[1:end+1], line[0], nil)
+		k, err := unquote(line[1:end+1], line[0])
 		after := line[end+2:]
 		if err != nil || !strings.HasPrefix(after, ":") {
 			return "", "", false
@@ -427,79 +450,86 @@ func closingQuote(s string, q byte) (int, bool) {
 	return 0, false
 }
 
-// unquote decodes the inside of a quoted scalar. Line breaks inside the
-// quotes fold to spaces, and a blank line folds to a newline, as in YAML.
-func unquote(s string, q byte, p *parser) (string, error) {
-	s = foldLines(s)
-	if q == '\'' {
-		return strings.ReplaceAll(s, "''", "'"), nil
-	}
+// unquote decodes the inside of a quoted scalar, whose lines are
+// joined with "\n" and have no leading white space. It follows YAML 1.2
+// flow folding (spec 7.3): white space before a line break is dropped,
+// a line break folds to a space, and each empty line stands for one
+// line break. In double quotes, a backslash at the end of a line escapes
+// the break: the lines join with nothing between them, and the white
+// space before the backslash is kept.
+func unquote(s string, q byte) (string, error) {
 	var b strings.Builder
+	ws := 0 // white space read but not yet written: dropped at a line break
+	flushWS := func(i int) {
+		b.WriteString(s[i-ws : i])
+		ws = 0
+	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c != '\\' {
-			b.WriteByte(c)
-			continue
-		}
-		i++
-		if i >= len(s) {
-			return "", errorAt(p, "trailing backslash in quoted value")
-		}
-		switch s[i] {
-		case 'n':
-			b.WriteByte('\n')
-		case 't':
-			b.WriteByte('\t')
-		case 'r':
-			b.WriteByte('\r')
-		case '0':
-			b.WriteByte(0)
-		case '"', '\\', '/', ' ':
-			b.WriteByte(s[i])
-		case 'x', 'u', 'U':
-			n := map[byte]int{'x': 2, 'u': 4, 'U': 8}[s[i]]
-			if i+n >= len(s) {
-				return "", errorAt(p, "short escape in quoted value")
+		switch {
+		case c == ' ' || c == '\t':
+			ws++
+		case c == '\n':
+			ws = 0
+			empty := 0
+			for i+1 < len(s) && s[i+1] == '\n' {
+				empty++
+				i++
 			}
-			r, err := strconv.ParseInt(s[i+1:i+1+n], 16, 32)
-			if err != nil || !utf8.ValidRune(rune(r)) {
-				return "", errorAt(p, "invalid escape in quoted value")
-			}
-			b.WriteRune(rune(r))
-			i += n
-		default:
-			return "", errorAt(p, fmt.Sprintf("unknown escape \\%c in quoted value", s[i]))
-		}
-	}
-	return b.String(), nil
-}
-
-func errorAt(p *parser, msg string) error {
-	if p == nil {
-		return errors.New(msg)
-	}
-	return p.errf("%s", msg)
-}
-
-func foldLines(s string) string {
-	if !strings.Contains(s, "\n") {
-		return s
-	}
-	lines := strings.Split(s, "\n")
-	var b strings.Builder
-	for i, l := range lines {
-		if i > 0 {
-			if l == "" {
-				b.WriteByte('\n')
-				continue
-			}
-			if lines[i-1] != "" {
+			if empty == 0 {
 				b.WriteByte(' ')
+			} else {
+				b.WriteString(strings.Repeat("\n", empty))
 			}
+		case q == '\'' && c == '\'':
+			// Only "''" can appear inside single quotes; it stands for one quote.
+			flushWS(i)
+			b.WriteByte('\'')
+			i++
+		case q == '"' && c == '\\':
+			flushWS(i)
+			i++
+			if i >= len(s) {
+				return "", errors.New("trailing backslash in quoted value")
+			}
+			switch s[i] {
+			case '\n':
+				// Escaped line break; empty lines after it still count.
+				for i+1 < len(s) && s[i+1] == '\n' {
+					b.WriteByte('\n')
+					i++
+				}
+			case 'n':
+				b.WriteByte('\n')
+			case 't', '\t':
+				b.WriteByte('\t')
+			case 'r':
+				b.WriteByte('\r')
+			case '0':
+				b.WriteByte(0)
+			case '"', '\\', '/', ' ':
+				b.WriteByte(s[i])
+			case 'x', 'u', 'U':
+				n := map[byte]int{'x': 2, 'u': 4, 'U': 8}[s[i]]
+				if i+n >= len(s) {
+					return "", errors.New("short escape in quoted value")
+				}
+				r, err := strconv.ParseInt(s[i+1:i+1+n], 16, 32)
+				if err != nil || !utf8.ValidRune(rune(r)) {
+					return "", errors.New("invalid escape in quoted value")
+				}
+				b.WriteRune(rune(r))
+				i += n
+			default:
+				return "", fmt.Errorf("unknown escape \\%c in quoted value", s[i])
+			}
+		default:
+			flushWS(i)
+			b.WriteByte(c)
 		}
-		b.WriteString(l)
 	}
-	return b.String()
+	flushWS(len(s))
+	return b.String(), nil
 }
 
 // stripComment drops a trailing " #comment" from a plain value.

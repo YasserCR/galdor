@@ -449,3 +449,82 @@ func TestTokenCapFollowsTheEndpoint(t *testing.T) {
 		t.Error("a gateway is sent max_tokens")
 	}
 }
+
+// TestMessageToWire_BlankTextBesideImageIsOmitted checks that a text part
+// with no text is not sent as {"type":"text"}, which the API rejects,
+// while text with content keeps its place beside the image.
+func TestMessageToWire_BlankTextBesideImageIsOmitted(t *testing.T) {
+	t.Parallel()
+	img := schema.ImagePartURL("https://example.com/x.png")
+	imgJSON := `{"type":"image_url","image_url":{"url":"https://example.com/x.png"}}`
+	cases := []struct {
+		name  string
+		parts []schema.ContentPart
+		want  string
+	}{
+		{"empty text before the image", []schema.ContentPart{schema.TextPart(""), img}, "[" + imgJSON + "]"},
+		{"white space beside the image", []schema.ContentPart{schema.TextPart(" \n\t"), img, schema.TextPart(" ")}, "[" + imgJSON + "]"},
+		{"text kept verbatim and in order", []schema.ContentPart{schema.TextPart(" look "), img, schema.TextPart("and this")},
+			`[{"type":"text","text":" look "},` + imgJSON + `,{"type":"text","text":"and this"}]`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			wm, err := messageToWire(schema.Message{Role: schema.RoleUser, Content: c.parts})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(wm.Content) != c.want {
+				t.Fatalf("content = %s, want %s", wm.Content, c.want)
+			}
+		})
+	}
+}
+
+// TestMessageToWire_AssistantWithNoTextLeftSendsEmptyString checks that
+// an assistant turn with no text left and no tool calls is sent as an
+// empty text message is, "content":"", not as an empty list.
+func TestMessageToWire_AssistantWithNoTextLeftSendsEmptyString(t *testing.T) {
+	t.Parallel()
+	for name, parts := range map[string][]schema.ContentPart{
+		"reasoning and blank text": {schema.ThinkingPart("plan"), schema.TextPart(" ")},
+		"reasoning only":           {schema.ThinkingPart("plan")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wm, err := messageToWire(schema.Message{Role: schema.RoleAssistant, Content: parts})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(wm.Content) != `""` {
+				t.Fatalf("content = %s, want \"\"", wm.Content)
+			}
+		})
+	}
+	// Same as an assistant message whose only part is empty text.
+	wm, err := messageToWire(schema.AssistantMessage(""))
+	if err != nil || string(wm.Content) != `""` {
+		t.Fatalf("empty text message: content = %s, err = %v, want \"\"", wm.Content, err)
+	}
+}
+
+// TestMessageToWire_AssistantReasoningAndBlankTextWithToolCalls checks
+// that a turn holding only reasoning, blank text and tool calls is sent
+// as a tool-call-only turn, with no content.
+func TestMessageToWire_AssistantReasoningAndBlankTextWithToolCalls(t *testing.T) {
+	t.Parallel()
+	wm, err := messageToWire(schema.Message{
+		Role:      schema.RoleAssistant,
+		Content:   []schema.ContentPart{schema.ThinkingPart("plan"), schema.TextPart("")},
+		ToolCalls: []schema.ToolCall{{ID: "call_1", Name: "weather", Arguments: json.RawMessage(`{}`)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wm.Content != nil {
+		t.Errorf("Content = %s, want none", wm.Content)
+	}
+	if len(wm.ToolCalls) != 1 || wm.ToolCalls[0].ID != "call_1" {
+		t.Errorf("ToolCalls = %+v", wm.ToolCalls)
+	}
+}

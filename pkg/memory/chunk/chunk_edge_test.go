@@ -143,3 +143,72 @@ func TestSentence_PunctuationNeedsFollowingSpace(t *testing.T) {
 		t.Fatalf("chunks %q, want %q", got, want)
 	}
 }
+
+// TestRecursive_ChunksNeverExceedSize checks, over texts of every shape,
+// that each chunk is at most Size runes, that each chunk after the first
+// starts with up to Overlap runes from the end of the previous one, and
+// that dropping that carried text rebuilds the document.
+func TestRecursive_ChunksNeverExceedSize(t *testing.T) {
+	t.Parallel()
+	docs := []string{
+		"aaaa bbbbbbbbb cc",
+		"aaaa bbbbbbbbbb",
+		strings.Repeat("a", 25),
+		strings.Repeat("ñ", 31),
+		"one two three four five six seven eight nine ten eleven twelve",
+		"First paragraph here.\n\nSecond one is a bit longer. It has two sentences!\nThird line? Yes.",
+		strings.Repeat("word ", 40) + strings.Repeat("x", 37),
+	}
+	for _, text := range docs {
+		for size := 1; size <= 16; size++ {
+			for overlap := 0; overlap < size; overlap++ {
+				r := chunk.Recursive{Size: size, Overlap: overlap}
+				out, err := r.Chunk(memory.Document{Text: text})
+				if err != nil {
+					t.Fatalf("%+v: %v", r, err)
+				}
+				var rebuilt strings.Builder
+				for i, c := range out {
+					runes := []rune(c.Text)
+					if len(runes) > size {
+						t.Fatalf("%+v on %q: chunk %d %q has %d runes, more than Size", r, text, i, c.Text, len(runes))
+					}
+					carried := 0
+					if i > 0 {
+						carried = sharedOverlap([]rune(out[i-1].Text), runes, overlap)
+					}
+					rebuilt.WriteString(string(runes[carried:]))
+				}
+				if rebuilt.String() != text {
+					t.Fatalf("%+v on %q: chunks %q do not rebuild the text", r, text, texts(out))
+				}
+			}
+		}
+	}
+}
+
+// TestRecursive_OverlapKeptForUnbrokenText checks that text with no
+// separator to split on still overlaps, within Size.
+func TestRecursive_OverlapKeptForUnbrokenText(t *testing.T) {
+	t.Parallel()
+	out, err := chunk.Recursive{Size: 10, Overlap: 3}.Chunk(memory.Document{Text: strings.Repeat("a", 7) + strings.Repeat("b", 7) + strings.Repeat("c", 7)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"aaaaaaa", "aaabbbbbbb", "bbbccccccc"}
+	if got := texts(out); !reflect.DeepEqual(got, want) {
+		t.Fatalf("chunks %q, want %q", got, want)
+	}
+}
+
+// sharedOverlap returns the length of the longest suffix of prev, at most
+// max runes, that next starts with. The chunker carries exactly such a
+// suffix, so the longest match is the carried text.
+func sharedOverlap(prev, next []rune, max int) int {
+	for n := min(max, len(prev), len(next)); n > 0; n-- {
+		if string(prev[len(prev)-n:]) == string(next[:n]) {
+			return n
+		}
+	}
+	return 0
+}

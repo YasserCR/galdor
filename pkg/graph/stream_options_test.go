@@ -53,14 +53,20 @@ func TestStreamWith_CheckpointerWithoutRunIDRejected(t *testing.T) {
 }
 
 // TestStreamWith_RunTimeoutEndsStream verifies the run-level deadline
-// reaches the node and ends the stream without a run_end.
+// reaches the node and ends the stream with an EventError carrying
+// DeadlineExceeded, never a run_end, and that AfterRun gets the same
+// error. The run repeats because a lost terminal event shows up only on
+// some runs.
 func TestStreamWith_RunTimeoutEndsStream(t *testing.T) {
 	t.Parallel()
 	nodeErr := make(chan error, 1)
 	r, err := New[counter]().
 		AddNode("wait", func(ctx context.Context, c counter) (counter, error) {
 			<-ctx.Done()
-			nodeErr <- ctx.Err()
+			select {
+			case nodeErr <- ctx.Err():
+			default:
+			}
 			return c, ctx.Err()
 		}).
 		AddEdge(START, "wait").
@@ -69,18 +75,30 @@ func TestStreamWith_RunTimeoutEndsStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := collect(t, r.StreamWith(context.Background(), counter{}, RunOptions[counter]{
-		Timeout: 100 * time.Millisecond,
-	}))
-	if got := <-nodeErr; !errors.Is(got, context.DeadlineExceeded) {
-		t.Fatalf("node observed %v, want DeadlineExceeded from the run timeout", got)
-	}
-	for _, ev := range events {
-		if ev.Type == EventRunEnd {
-			t.Errorf("timed-out stream emitted run_end: %+v", ev)
+	for i := 0; i < 50; i++ {
+		afterErr := make(chan error, 1)
+		events := collect(t, r.StreamWith(context.Background(), counter{}, RunOptions[counter]{
+			Timeout: 2 * time.Millisecond,
+			Hooks: Hooks[counter]{AfterRun: func(_ context.Context, _ string, _ counter, err error) {
+				afterErr <- err
+			}},
+		}))
+		if i == 0 {
+			if got := <-nodeErr; !errors.Is(got, context.DeadlineExceeded) {
+				t.Fatalf("node observed %v, want DeadlineExceeded from the run timeout", got)
+			}
 		}
-		if ev.Type == EventError && !errors.Is(ev.Err, context.DeadlineExceeded) {
-			t.Errorf("unexpected error event %+v", ev)
+		last := lastEvent(t, events)
+		if last.Type != EventError || !errors.Is(last.Err, context.DeadlineExceeded) {
+			t.Fatalf("run %d: last event = %+v, want an EventError with DeadlineExceeded", i, last)
+		}
+		for _, ev := range events {
+			if ev.Type == EventRunEnd {
+				t.Errorf("run %d: timed-out stream emitted run_end: %+v", i, ev)
+			}
+		}
+		if got := <-afterErr; !errors.Is(got, context.DeadlineExceeded) {
+			t.Fatalf("run %d: AfterRun err = %v, want DeadlineExceeded", i, got)
 		}
 	}
 }
@@ -187,10 +205,17 @@ func (panickingCheckpointer) Save(context.Context, Checkpoint[counter]) error {
 func TestStreamWith_CheckpointerPanicBecomesErrorEvent(t *testing.T) {
 	t.Parallel()
 	r := buildCounter(t)
+	afterErr := make(chan error, 1)
 	events := collect(t, r.StreamWith(context.Background(), counter{N: 3, Limit: 5}, RunOptions[counter]{
 		Checkpointer: panickingCheckpointer{NewMemoryCheckpointer[counter]()},
 		RunID:        "run",
+		Hooks: Hooks[counter]{AfterRun: func(_ context.Context, _ string, _ counter, err error) {
+			afterErr <- err
+		}},
 	}))
+	if got := <-afterErr; !errors.Is(got, ErrPanic) {
+		t.Errorf("AfterRun err = %v, want the recovered panic", got)
+	}
 	last := lastEvent(t, events)
 	if last.Type != EventError || !errors.Is(last.Err, ErrPanic) {
 		t.Fatalf("last event = %+v, want a recovered panic", last)
@@ -320,7 +345,11 @@ func TestStream_StalledConsumerCancel(t *testing.T) {
 			r, opts := tc.setup(cancel, &runs)
 			opts.MaxSteps = 1000
 			done := make(chan struct{})
-			opts.Hooks.AfterRun = func(context.Context, string, counter, error) { close(done) }
+			var afterErr error
+			opts.Hooks.AfterRun = func(_ context.Context, _ string, _ counter, err error) {
+				afterErr = err
+				close(done)
+			}
 
 			ch := r.StreamWith(ctx, counter{}, opts)
 			var events []Event[counter]
@@ -347,6 +376,10 @@ func TestStream_StalledConsumerCancel(t *testing.T) {
 			}
 			if got := runs.Load(); got != tc.wantRuns {
 				t.Errorf("node runs = %d, want %d", got, tc.wantRuns)
+			}
+			// The run did not finish: AfterRun must not see a success.
+			if !errors.Is(afterErr, context.Canceled) {
+				t.Errorf("AfterRun err = %v, want context.Canceled", afterErr)
 			}
 		})
 	}

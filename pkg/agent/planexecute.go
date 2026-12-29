@@ -183,7 +183,8 @@ No prose, no markdown, no code fences.`
 // NewPlanAndExecute compiles a graph.Runnable[PlanExecuteState] that
 // implements the Plan-and-Execute pattern:
 //
-//	START -> plan -> execute -> replan -> (execute | END)
+//	START -> plan -> (execute | END)
+//	execute -> replan -> (execute | END)
 //
 // The planner emits an initial JSON list of steps. The executor runs
 // each step using an inner ReAct sub-agent with the configured Tools.
@@ -314,6 +315,15 @@ func NewPlanAndExecute(cfg PlanExecuteConfig) (*graph.Runnable[PlanExecuteState]
 		return s, nil
 	}
 
+	// An empty initial plan is valid (see parsePlan): the loop ends
+	// without running a step and Final stays empty.
+	afterPlan := func(s PlanExecuteState) string {
+		if len(s.Plan) == 0 {
+			return graph.END
+		}
+		return "execute"
+	}
+
 	router := func(s PlanExecuteState) string {
 		if s.Final != "" {
 			return graph.END
@@ -332,7 +342,7 @@ func NewPlanAndExecute(cfg PlanExecuteConfig) (*graph.Runnable[PlanExecuteState]
 		AddNode("execute", executeNode).
 		AddNode("replan", replanNode).
 		AddEdge(graph.START, "plan").
-		AddEdge("plan", "execute").
+		AddConditionalEdge("plan", afterPlan).
 		AddEdge("execute", "replan").
 		AddConditionalEdge("replan", router)
 

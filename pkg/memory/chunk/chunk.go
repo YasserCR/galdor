@@ -61,6 +61,12 @@ func (f FixedSize) Chunk(doc memory.Document) ([]memory.Chunk, error) {
 // resulting segment still exceeds Size, the next separator is
 // applied to it. The last separator should be "" (empty string),
 // which falls back to a FixedSize split at the rune level.
+//
+// Adjacent pieces are then packed into chunks of at most Size runes.
+// With Overlap > 0, each chunk after the first starts with up to
+// Overlap runes from the end of the previous one; the carried text is
+// shortened when the full Overlap and the next piece would not fit in
+// Size.
 type Recursive struct {
 	Size       int
 	Overlap    int
@@ -86,7 +92,9 @@ func (r Recursive) Chunk(doc memory.Document) ([]memory.Chunk, error) {
 	if doc.Text == "" {
 		return nil, nil
 	}
-	pieces := recursiveSplit(doc.Text, r.Size, seps)
+	// Rune-level splits leave room for the overlap so the carried tail
+	// and the next piece still fit in Size.
+	pieces := recursiveSplit(doc.Text, r.Size, r.Size-r.Overlap, seps)
 	merged := mergePieces(pieces, r.Size, r.Overlap)
 	out := make([]memory.Chunk, 0, len(merged))
 	for i, m := range merged {
@@ -100,18 +108,20 @@ func (r Recursive) Chunk(doc memory.Document) ([]memory.Chunk, error) {
 	return out, nil
 }
 
-func recursiveSplit(text string, size int, seps []string) []string {
+// recursiveSplit splits text into pieces of at most size runes. A piece
+// that no separator breaks small enough is cut every step runes.
+func recursiveSplit(text string, size, step int, seps []string) []string {
 	if runeLen(text) <= size {
 		return []string{text}
 	}
 	if len(seps) == 0 {
-		return forceSplit(text, size)
+		return forceSplit(text, step)
 	}
 	sep := seps[0]
 	rest := seps[1:]
 	var parts []string
 	if sep == "" {
-		parts = forceSplit(text, size)
+		parts = forceSplit(text, step)
 	} else {
 		raw := strings.Split(text, sep)
 		// Re-attach the separator to keep semantic boundaries readable.
@@ -128,14 +138,15 @@ func recursiveSplit(text string, size int, seps []string) []string {
 			out = append(out, p)
 			continue
 		}
-		out = append(out, recursiveSplit(p, size, rest)...)
+		out = append(out, recursiveSplit(p, size, step, rest)...)
 	}
 	return out
 }
 
-// mergePieces concatenates adjacent pieces into chunks up to size,
-// inserting overlap by carrying the tail of the previous chunk into
-// the head of the next.
+// mergePieces concatenates adjacent pieces into chunks of at most size
+// runes, inserting overlap by carrying the tail of the previous chunk
+// into the head of the next. Every piece is at most size runes long, so
+// a shortened tail always leaves room for it.
 func mergePieces(pieces []string, size, overlap int) []string {
 	var out []string
 	var cur strings.Builder
@@ -146,8 +157,8 @@ func mergePieces(pieces []string, size, overlap int) []string {
 			out = append(out, cur.String())
 			cur.Reset()
 			curLen = 0
-			if overlap > 0 {
-				tail := tailRunes(out[len(out)-1], overlap)
+			if keep := min(overlap, size-pLen); keep > 0 {
+				tail := tailRunes(out[len(out)-1], keep)
 				cur.WriteString(tail)
 				curLen = runeLen(tail)
 			}

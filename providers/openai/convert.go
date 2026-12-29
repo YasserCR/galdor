@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/YasserCR/galdor/pkg/provider"
 	"github.com/YasserCR/galdor/pkg/schema"
@@ -152,6 +153,17 @@ func messageToWire(m schema.Message) (wireMessage, error) {
 		if err != nil {
 			return wireMessage{}, err
 		}
+		if len(parts) == 0 {
+			// Only reasoning and blank text are left. With tool calls it
+			// is a tool-call-only turn; without them it is sent as an
+			// empty text message is, "content":"", never an empty list.
+			if len(wm.ToolCalls) > 0 {
+				wm.Content = nil
+			} else {
+				wm.Content = json.RawMessage(`""`)
+			}
+			break
+		}
 		raw, err := json.Marshal(parts)
 		if err != nil {
 			return wireMessage{}, err
@@ -182,6 +194,14 @@ func partsToWire(parts []schema.ContentPart) ([]wireContentPart, error) {
 	for _, p := range parts {
 		switch p.Type {
 		case schema.ContentTypeText:
+			// Skip a blank part rather than emit a text part with no
+			// text: omitempty drops the field and the API rejects the
+			// whole turn, and since the turn stays in the history, every
+			// later request of the thread too. This happens with an image
+			// sent with no caption. Text with content is sent verbatim.
+			if strings.TrimSpace(p.Text) == "" {
+				continue
+			}
 			out = append(out, wireContentPart{Type: "text", Text: p.Text})
 		case schema.ContentTypeImage:
 			if p.Image == nil {

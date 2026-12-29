@@ -336,3 +336,34 @@ func TestCacheControlRejected(t *testing.T) {
 		t.Errorf("Stream err = %v, want ErrUnsupported", err)
 	}
 }
+
+// TestUserContent_BlankTextBesideImageIsOmitted checks that a text part
+// with no text is not sent as {"type":"text"}, while text with content
+// keeps its place beside the image.
+func TestUserContent_BlankTextBesideImageIsOmitted(t *testing.T) {
+	t.Parallel()
+	img := schema.ImagePartData([]byte{1, 2}, "image/png")
+	imgJSON := `{"type":"image_url","image_url":{"url":"data:image/png;base64,AQI="}}`
+	cases := []struct {
+		name  string
+		parts []schema.ContentPart
+		want  string
+	}{
+		{"empty text before the image", []schema.ContentPart{schema.TextPart(""), img}, "[" + imgJSON + "]"},
+		{"white space beside the image", []schema.ContentPart{schema.TextPart(" \n\t"), img, schema.TextPart(" ")}, "[" + imgJSON + "]"},
+		{"text kept verbatim and in order", []schema.ContentPart{schema.TextPart(" look "), img, schema.TextPart("and this")},
+			`[{"type":"text","text":" look "},` + imgJSON + `,{"type":"text","text":"and this"}]`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := userContent(c.parts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != c.want {
+				t.Fatalf("content = %s, want %s", got, c.want)
+			}
+		})
+	}
+}

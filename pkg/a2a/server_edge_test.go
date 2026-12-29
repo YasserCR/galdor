@@ -278,6 +278,54 @@ func TestServer_ListTasksFilters(t *testing.T) {
 	}
 }
 
+// TestServer_ListTasksAfterPublishedTimestamp passes back the timestamp a
+// task was published with: tasks updated at that instant are not "after"
+// it, even though the server's clock reading had sub-millisecond digits.
+func TestServer_ListTasksAfterPublishedTimestamp(t *testing.T) {
+	t.Parallel()
+	_, c, _ := startV1(t, inputThenDone(), nil)
+	ctx := ctx5(t)
+	for _, text := range []string{"a", "b", "c"} {
+		if _, err := c.SendTask(ctx, a2a.UserText(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := c.ListTasks(ctx, a2a.ListTasksRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all.Tasks) != 3 {
+		t.Fatalf("tasks = %d, want 3", len(all.Tasks))
+	}
+	for _, task := range all.Tasks {
+		ts := task.Status.Timestamp
+		if !ts.Equal(ts.Truncate(time.Millisecond)) {
+			t.Fatalf("published timestamp %v has sub-millisecond digits", ts)
+		}
+		resp, err := c.ListTasks(ctx, a2a.ListTasksRequest{StatusTimestampAfter: &ts})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, got := range resp.Tasks {
+			if !got.Status.Timestamp.After(ts) {
+				t.Errorf("after %v: got task %s at %v, which is not after it", ts, got.ID, got.Status.Timestamp)
+			}
+		}
+		earlier := ts.Add(-time.Millisecond)
+		resp, err = c.ListTasks(ctx, a2a.ListTasksRequest{StatusTimestampAfter: &earlier})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, got := range resp.Tasks {
+			found = found || got.ID == task.ID
+		}
+		if !found {
+			t.Errorf("after %v: task %s at %v is missing", earlier, task.ID, ts)
+		}
+	}
+}
+
 func TestServer_ContinuingMessageAddsMetadata(t *testing.T) {
 	t.Parallel()
 	_, c, _ := startV1(t, inputThenDone(), nil)

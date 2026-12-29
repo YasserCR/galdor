@@ -159,7 +159,12 @@ func depth(root, path string) int {
 }
 
 // Warnings returns the problems Scan let through or skipped over.
-func (s *Set) Warnings() []error { return append([]error(nil), s.warnings...) }
+func (s *Set) Warnings() []error {
+	if s == nil {
+		return nil
+	}
+	return append([]error(nil), s.warnings...)
+}
 
 // Len returns the number of skills.
 func (s *Set) Len() int {

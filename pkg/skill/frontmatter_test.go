@@ -1,6 +1,7 @@
 package skill_test
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -32,6 +33,19 @@ func TestParse_ScalarForms(t *testing.T) {
 		{"double-quoted NUL escape", `"a\0b"`, "a\x00b"},
 		{"double-quoted blank line folds to newline", "\"one\n\n  two\"", "one\ntwo"},
 		{"quoted value with trailing comment", `"v" # note`, "v"},
+		// YAML 1.2 spec 7.3.1: a backslash at the end of a line escapes the
+		// line break, so the lines join with nothing between them.
+		{"double-quoted escaped line break", "\"abc\\\n  def\"", "abcdef"},
+		{"escaped line break keeps white space before it", "\"abc \\\n  def\"", "abc def"},
+		{"escaped backslash before a line break", "\"abc\\\\\n  def\"", "abc\\ def"},
+		{"empty line after an escaped line break", "\"abc\\\n\n  def\"", "abc\ndef"},
+		{"escaped space at the end of a line", "\"sp\\ \n  next\"", "sp  next"},
+		{"escaped tab at the end of a line", "\"c\\\t\n d\"", "c\t d"},
+		// Flow folding drops white space before a line break.
+		{"double-quoted trailing white space folds", "\"abc   \n  def\"", "abc def"},
+		{"single-quoted trailing white space folds", "'abc   \n  def'", "abc def"},
+		{"two blank lines fold to two newlines", "\"abc\n\n\n  def\"", "abc\n\ndef"},
+		{"trailing white space on the last line is kept", "'it''s\n\n  ok  '", "it's\nok  "},
 		{"single-quoted escapes only quotes", `'a\n''b'`, `a\n'b`},
 		{"empty value", "", ""},
 		{"comment-only value", "# nothing here", ""},
@@ -191,6 +205,47 @@ func TestParse_FrontmatterErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %q, want it to contain %q", err, c.want)
+			}
+		})
+	}
+}
+
+// TestParse_FrontmatterErrorLines checks that an error names the line of
+// the file it is on, counting the opening "---" as line 1.
+func TestParse_FrontmatterErrorLines(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, doc string
+		line      int
+	}{
+		{"tag on the key line", "---\ndescription: !str d\n---\n", 2},
+		{"unclosed flow mapping", "---\ndescription: d\nmetadata: {a: b\n---\n", 3},
+		{"unclosed flow sequence", "---\ndescription: d\nallowed-tools: [a, b\n---\n", 3},
+		{"flow mapping duplicate key", "---\ndescription: d\nmetadata: {a: 1, a: 2}\n---\n", 3},
+		{"invalid block header", "---\ndescription: |x\n  text\n---\n", 2},
+		{"block line under-indented", "---\ndescription: |\n    a\n  b\n---\n", 4},
+		{"text after quoted value", "---\nname: \"n\" extra\ndescription: d\n---\n", 2},
+		{"text after a multi-line quoted value", "---\nname: \"n\n  m\" extra\ndescription: d\n---\n", 3},
+		{"unknown escape", "---\ndescription: \"\\q\"\n---\n", 2},
+		{"unterminated quoted value", "---\ndescription: \"open\nlicense: MIT\n---\n", 2},
+		{"unterminated quoted mapping value", "---\ndescription: d\nmetadata:\n  a: 'open\n---\n", 4},
+		{"unexpected top-level indentation", "---\nname: \"n\"\n  description: d\n---\n", 3},
+		{"sequence item expected", "---\ndescription: d\nallowed-tools:\n  - a\n  b: c\n---\n", 5},
+		{"nested sequence item", "---\ndescription: d\nallowed-tools:\n  - [a, b]\n---\n", 4},
+		{"nested mapping value", "---\ndescription: d\nmetadata:\n  a: [x]\n---\n", 4},
+		{"duplicate nested key", "---\ndescription: d\nmetadata:\n  a: b\n  a: c\n---\n", 5},
+		{"after blank and comment lines", "---\n\n# c\ndescription: !str d\n---\n", 4},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := skill.Parse([]byte(c.doc), "")
+			if err == nil {
+				t.Fatal("Parse succeeded, want an error")
+			}
+			want := fmt.Sprintf("(line %d):", c.line)
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %q, want it to contain %q", err, want)
 			}
 		})
 	}

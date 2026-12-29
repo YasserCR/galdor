@@ -408,3 +408,34 @@ func TestResponses_StreamTruncated(t *testing.T) {
 		t.Fatalf("err = %v, want a truncation error", err)
 	}
 }
+
+// TestInputContent_BlankTextBesideImageIsOmitted checks that a text part
+// with no text is not sent as {"type":"input_text"}, while text with
+// content keeps its place beside the image.
+func TestInputContent_BlankTextBesideImageIsOmitted(t *testing.T) {
+	t.Parallel()
+	img := schema.ImagePartURL("https://x/y.png")
+	imgJSON := `{"type":"input_image","image_url":"https://x/y.png"}`
+	cases := []struct {
+		name  string
+		parts []schema.ContentPart
+		want  string
+	}{
+		{"empty text before the image", []schema.ContentPart{schema.TextPart(""), img}, "[" + imgJSON + "]"},
+		{"white space beside the image", []schema.ContentPart{schema.TextPart(" \n\t"), img, schema.TextPart(" ")}, "[" + imgJSON + "]"},
+		{"text kept verbatim and in order", []schema.ContentPart{schema.TextPart(" look "), img, schema.TextPart("and this")},
+			`[{"type":"input_text","text":" look "},` + imgJSON + `,{"type":"input_text","text":"and this"}]`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			items, err := messageToItems(schema.Message{Role: schema.RoleUser, Content: c.parts})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(items) != 1 || string(items[0].Content) != c.want {
+				t.Fatalf("items = %+v, want one user item with content %s", items, c.want)
+			}
+		})
+	}
+}
